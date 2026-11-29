@@ -1,5 +1,6 @@
-// Command agent is the worker that turns running chat threads into provider runs.
-// It shares the hub's SQLite file and appends events; the hub streams them.
+// Command agent is an out-of-process worker for hubs that do not run the
+// manager themselves. It shares the hub's SQLite file and appends events; the
+// hub streams them.
 package main
 
 import (
@@ -8,7 +9,8 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"sync"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -18,8 +20,8 @@ import (
 )
 
 func main() {
-	var workdir string
-	flag.StringVar(&workdir, "workdir", "", "working directory handed to the provider")
+	var wsRoot string
+	flag.StringVar(&wsRoot, "workdir", "", "root directory for thread workspaces (default <data>/ws)")
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -35,69 +37,53 @@ func main() {
 		os.Exit(1)
 	}
 	defer st.Close()
+	if wsRoot == "" {
+		wsRoot = filepath.Join(cfg.DataDir, "ws")
+	}
 
-	runner := &agent.Runner{Store: st, Provider: &agent.Codex{Workdir: workdir}, Hub: agent.NewHub()}
+	provider, err := agent.BuildProvider(os.Getenv("YUNTUN_AGENT_PROVIDER"))
+	if err != nil {
+		log.Error("provider", "err", err)
+		os.Exit(1)
+	}
+	if _, ok := provider.(*agent.Echo); ok {
+		provider, _ = agent.BuildProvider("codex")
+	}
+
+	mgr := agent.NewManager(st, agent.NewHub(), provider, wsRoot)
+	if err := mgr.Recover(); err != nil {
+		log.Error("recover", "err", err)
+		os.Exit(1)
+	}
+	mgr.Start()
+	defer mgr.Close()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	var (
-		mu      sync.Mutex
-		active  = map[string]context.CancelFunc{}
-		tick    = time.NewTicker(500 * time.Millisecond)
-		waiting sync.WaitGroup
-	)
+	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
-	log.Info("agent worker started", "db", cfg.DBPath)
+	log.Info("agent worker started", "db", cfg.DBPath, "provider", provider.Name())
 
 	for {
 		select {
 		case <-ctx.Done():
-			mu.Lock()
-			for _, cancel := range active {
-				cancel()
-			}
-			mu.Unlock()
-			waiting.Wait()
 			return
 		case <-tick.C:
 		}
-
 		threads, err := st.RunningThreads()
 		if err != nil {
 			log.Error("poll", "err", err)
 			continue
 		}
 		for _, t := range threads {
-			mu.Lock()
-			if _, busy := active[t.ID]; busy || ctx.Err() != nil {
-				mu.Unlock()
-				continue
+			queued, err := mgr.EnqueueIfIdle(t.ID)
+			if err != nil && !strings.Contains(err.Error(), "closed") {
+				log.Error("enqueue", "thread", t.ID, "err", err)
 			}
-			runCtx, cancel := context.WithCancel(ctx)
-			active[t.ID] = cancel
-			mu.Unlock()
-
-			waiting.Add(1)
-			go func(id string) {
-				defer waiting.Done()
-				start := time.Now()
-				err := runner.Run(runCtx, id)
-				mu.Lock()
-				delete(active, id)
-				mu.Unlock()
-				cancel()
-
-				status := "done"
-				if err != nil {
-					status = "error"
-					log.Warn("turn failed", "thread", id, "err", err)
-				}
-				if ctxErr := st.SetThreadStatus(id, status); ctxErr != nil {
-					log.Error("status", "thread", id, "err", ctxErr)
-				}
-				log.Info("turn finished", "thread", id, "status", status, "dur", time.Since(start).Round(time.Second))
-			}(t.ID)
+			if queued {
+				log.Info("turn queued", "thread", t.ID)
+			}
 		}
 	}
 }
