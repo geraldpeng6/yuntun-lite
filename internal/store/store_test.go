@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -149,5 +150,58 @@ func TestRunningThreads(t *testing.T) {
 	rs, err := st.RunningThreads()
 	if err != nil || len(rs) != 1 || rs[0].ID != "a" {
 		t.Fatalf("running: %v %v", rs, err)
+	}
+}
+
+func TestAppProxyPort(t *testing.T) {
+	st := open(t)
+	app := &App{ID: "demo", Name: "Demo", Port: 9100, Status: "running"}
+	if err := st.SaveApp(app); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetAppProxyPort("demo", 9451); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetApp("demo")
+	if err != nil || got.ProxyPort != 9451 {
+		t.Fatalf("proxy port: %+v %v", got, err)
+	}
+	list, err := st.ListApps()
+	if err != nil || len(list) != 1 || list[0].ProxyPort != 9451 {
+		t.Fatalf("list: %+v %v", list, err)
+	}
+}
+
+func TestOpenMigratesLegacyAppsTable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE apps (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '',
+  version TEXT NOT NULL DEFAULT '', port INTEGER NOT NULL, status TEXT NOT NULL,
+  fields TEXT NOT NULL DEFAULT '{}', perms TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO apps(id, name, port, status, created_at) VALUES('old', 'Old', 9410, 'running', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	got, err := st.GetApp("old")
+	if err != nil || got.ProxyPort != 0 {
+		t.Fatalf("legacy row: %+v %v", got, err)
+	}
+	if err := st.SetAppProxyPort("old", 9462); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := st.GetApp("old"); err != nil || again.ProxyPort != 9462 {
+		t.Fatalf("migrated column: %+v %v", again, err)
 	}
 }

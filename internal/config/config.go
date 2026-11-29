@@ -4,8 +4,10 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -25,6 +27,10 @@ type Config struct {
 	PairingCode string
 	// PublicBase is the externally reachable hub origin used for app URLs.
 	PublicBase string
+	// ProxyBase is the first port below the per-app proxy listeners.
+	ProxyBase int
+	// HubPort is the parsed port of Addr.
+	HubPort int
 }
 
 // Load reads YUNTUN_* variables, applies defaults, and creates the data dirs.
@@ -36,6 +42,16 @@ func Load() (*Config, error) {
 		CatalogDir: env("YUNTUN_CATALOG_DIR", "./catalog/apps"),
 		WebDir:     env("YUNTUN_WEB_DIR", "./web/dist"),
 		PublicBase: strings.TrimRight(env("YUNTUN_PUBLIC_BASE", "http://127.0.0.1:8096"), "/"),
+	}
+
+	if raw := os.Getenv("YUNTUN_PROXY_BASE"); raw != "" {
+		base, err := strconv.Atoi(raw)
+		if err != nil || base < 1024 || base > 65450 {
+			return nil, fmt.Errorf("YUNTUN_PROXY_BASE %q: want 1024-65450", raw)
+		}
+		c.ProxyBase = base
+	} else {
+		c.ProxyBase = 9450
 	}
 
 	host, err := os.Hostname()
@@ -58,9 +74,15 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("catalog dir %s: not a directory", c.CatalogDir)
 	}
 
-	if !strings.Contains(c.Addr, ":") {
+	_, portStr, err := net.SplitHostPort(c.Addr)
+	if err != nil {
 		return nil, errors.New("YUNTUN_ADDR must be host:port")
 	}
+	hubPort, err := strconv.Atoi(portStr)
+	if err != nil || hubPort < 1 || hubPort > 65535 {
+		return nil, errors.New("YUNTUN_ADDR must be host:port")
+	}
+	c.HubPort = hubPort
 	return c, nil
 }
 

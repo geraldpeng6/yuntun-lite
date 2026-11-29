@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,15 +30,16 @@ import (
 type Server struct {
 	cfg *config.Config
 	st  *store.Store
-	hub *agent.Hub
+	mgr *agent.Manager
+	pm  *proxy.Manager
 	log *slog.Logger
 	// portBase is where dynamically allocated app ports start.
 	portBase int
 }
 
 // New builds the router.
-func New(cfg *config.Config, st *store.Store, hub *agent.Hub, log *slog.Logger) http.Handler {
-	s := &Server{cfg: cfg, st: st, hub: hub, log: log, portBase: 9100}
+func New(cfg *config.Config, st *store.Store, mgr *agent.Manager, pm *proxy.Manager, log *slog.Logger) http.Handler {
+	s := &Server{cfg: cfg, st: st, mgr: mgr, pm: pm, log: log, portBase: 9100}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/status", s.status)
@@ -56,13 +59,8 @@ func New(cfg *config.Config, st *store.Store, hub *agent.Hub, log *slog.Logger) 
 	mux.Handle("POST /api/chat/threads/{id}/cancel", s.auth(s.cancelThread))
 	mux.HandleFunc("GET /api/chat/threads/{id}/events", s.events)
 
-	mux.Handle("/app/", proxy.New(st, func(id string) (int, bool) {
-		a, err := st.GetApp(id)
-		if err != nil {
-			return 0, false
-		}
-		return a.Port, true
-	}))
+	mux.HandleFunc("GET /app/{id}", s.appRedirect)
+	mux.HandleFunc("GET /app/{id}/", s.appRedirect)
 
 	mux.Handle("/", s.web())
 	return logRequests(log, mux)
@@ -177,6 +175,10 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request, _ string) {
 			item["installed"] = true
 			item["status"] = a.Status
 			item["port"] = a.Port
+			if p, err := s.ensureProxy(&a); err == nil {
+				item["proxyPort"] = p
+				item["url"] = s.appURL(r, p, sp.Web.Path)
+			}
 		}
 		out = append(out, item)
 	}
@@ -194,6 +196,10 @@ func (s *Server) getApp(w http.ResponseWriter, r *http.Request, _ string) {
 		resp["installed"] = true
 		resp["status"] = a.Status
 		resp["app"] = a
+		if p, err := s.ensureProxy(a); err == nil {
+			resp["proxyPort"] = p
+			resp["url"] = s.appURL(r, p, spec.Web.Path)
+		}
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -238,8 +244,13 @@ func (s *Server) installApp(w http.ResponseWriter, r *http.Request, _ string) {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
+	proxyPort, err := s.pm.Ensure(id, port)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
 	dataDir := filepath.Join(s.cfg.DataDir, "appdata")
-	appURL := s.cfg.PublicBase + "/app/" + id + spec.Web.Path
+	appURL := s.appURL(r, proxyPort, spec.Web.Path)
 	compose, err := spec.RenderCompose(port, body.Fields, dataDir, appURL)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -266,7 +277,7 @@ func (s *Server) installApp(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	if err := s.st.SaveApp(&store.App{
 		ID: id, Name: spec.Name, Summary: spec.Description, Version: spec.Version(),
-		Port: port, Status: status, Fields: body.Fields, Perms: perms,
+		Port: port, ProxyPort: proxyPort, Status: status, Fields: body.Fields, Perms: perms,
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -324,13 +335,20 @@ func (s *Server) deleteApp(w http.ResponseWriter, r *http.Request, _ string) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.pm.Remove(id)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) appTicket(w http.ResponseWriter, r *http.Request, _ string) {
 	id := r.PathValue("id")
-	if _, err := s.st.GetApp(id); err != nil {
+	a, err := s.st.GetApp(id)
+	if err != nil {
 		writeErr(w, http.StatusNotFound, "not installed")
+		return
+	}
+	proxyPort, err := s.ensureProxy(a)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	tok, err := auth.IssueTicket(s.st, id)
@@ -338,7 +356,77 @@ func (s *Server) appTicket(w http.ResponseWriter, r *http.Request, _ string) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"url": "/app/" + id + "/?ticket=" + tok})
+	writeJSON(w, http.StatusOK, map[string]any{"url": s.appURL(r, proxyPort, "/") + "?ticket=" + tok})
+}
+
+// appRedirect sends the launcher to the app's own listener.
+func (s *Server) appRedirect(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ticket := r.URL.Query().Get("ticket")
+	if ticket == "" {
+		if _, err := auth.Authenticate(s.st, r); err != nil {
+			http.Redirect(w, r, "/?app="+url.QueryEscape(id), http.StatusFound)
+			return
+		}
+	}
+	a, err := s.st.GetApp(id)
+	if err != nil {
+		http.Error(w, "not installed", http.StatusNotFound)
+		return
+	}
+	proxyPort, err := s.ensureProxy(a)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	target := s.appURL(r, proxyPort, "/")
+	if ticket != "" {
+		target += "?ticket=" + url.QueryEscape(ticket)
+	}
+	http.Redirect(w, r, target, http.StatusFound)
+}
+
+// ensureProxy returns the app's proxy port, allocating and persisting one for
+// rows installed before proxy listeners existed.
+func (s *Server) ensureProxy(a *store.App) (int, error) {
+	if a.ProxyPort > 0 {
+		return a.ProxyPort, nil
+	}
+	port, err := s.pm.Ensure(a.ID, a.Port)
+	if err != nil {
+		return 0, err
+	}
+	if err := s.st.SetAppProxyPort(a.ID, port); err != nil {
+		return 0, err
+	}
+	return port, nil
+}
+
+// appURL is the browser-visible root of an app: the request's scheme and host
+// (hub port stripped) on the app's proxy port.
+func (s *Server) appURL(r *http.Request, port int, path string) string {
+	if port <= 0 {
+		return ""
+	}
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	} else {
+		host = strings.Trim(strings.TrimPrefix(host, "["), "]")
+	}
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	if path == "" {
+		path = "/"
+	} else if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	return scheme + "://" + net.JoinHostPort(host, strconv.Itoa(port)) + path
 }
 
 func (s *Server) listThreads(w http.ResponseWriter, r *http.Request, _ string) {
@@ -413,7 +501,14 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request, _ string) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.hub.Publish(id)
+	s.mgr.Hub.Publish(*ev)
+	if err := s.mgr.Enqueue(id); err != nil {
+		eev, appendErr := s.st.AppendEvent(id, agent.TypeError, map[string]any{"message": err.Error()})
+		if appendErr == nil {
+			s.mgr.Hub.Publish(*eev)
+		}
+		_ = s.st.SetThreadStatus(id, "error")
+	}
 	writeJSON(w, http.StatusAccepted, ev)
 }
 
@@ -423,6 +518,16 @@ func (s *Server) cancelThread(w http.ResponseWriter, r *http.Request, _ string) 
 		writeErr(w, http.StatusNotFound, "no such thread")
 		return
 	}
+	// A running turn closes itself with a done event; a queued turn that has
+	// not started yet is closed out here.
+	if !s.mgr.Cancel(id) {
+		ev, err := s.st.AppendEvent(id, agent.TypeDone, map[string]any{"status": "cancelled"})
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		s.mgr.Hub.Publish(*ev)
+	}
 	if err := s.st.SetThreadStatus(id, "cancelled"); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -430,7 +535,18 @@ func (s *Server) cancelThread(w http.ResponseWriter, r *http.Request, _ string) 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// events streams events over WebSocket, resuming after ?since=N.
+// writeEvent frames one event as a WebSocket envelope.
+func writeEvent(ctx context.Context, c *websocket.Conn, e store.Event) error {
+	raw, err := json.Marshal(map[string]any{"seq": e.Seq, "type": e.Type, "at": e.At, "data": e.Data})
+	if err != nil {
+		return err
+	}
+	return c.Write(ctx, websocket.MessageText, raw)
+}
+
+// events streams events over WebSocket, replaying after ?since=N then going
+// live. A consumer that falls far enough behind is disconnected with a hint so
+// it reconnects and resumes from its last seq.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	if _, err := auth.Authenticate(s.st, r); err != nil {
 		writeErr(w, http.StatusUnauthorized, "unpaired")
@@ -446,8 +562,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	defer c.CloseNow()
 	ctx := c.CloseRead(r.Context())
 
-	wake, stop := s.hub.Subscribe(id)
-	defer stop()
+	sub := s.mgr.Hub.Subscribe(id)
+	defer s.mgr.Hub.Unsubscribe(id, sub)
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 
@@ -458,19 +574,35 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, e := range batch {
-			raw, err := json.Marshal(map[string]any{"seq": e.Seq, "type": e.Type, "at": e.At, "data": e.Data})
-			if err != nil {
-				continue
-			}
-			if err := c.Write(ctx, websocket.MessageText, raw); err != nil {
+			if err := writeEvent(ctx, c, e); err != nil {
 				return
 			}
 			since = e.Seq
 		}
+		if sub.Dropped() {
+			// Duplicate seq on purpose: reducers skip it, then the close makes
+			// the client reconnect and resume from its last seq.
+			hint := store.Event{
+				Seq:  since,
+				At:   time.Now().Unix(),
+				Type: agent.TypeDone,
+				Data: json.RawMessage(`{"status":"ok"}`),
+			}
+			_ = writeEvent(ctx, c, hint)
+			c.Close(websocket.StatusTryAgainLater, "resync")
+			return
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-wake:
+		case e := <-sub.C:
+			if e.Seq <= since {
+				continue
+			}
+			if err := writeEvent(ctx, c, e); err != nil {
+				return
+			}
+			since = e.Seq
 		case <-tick.C:
 		}
 	}

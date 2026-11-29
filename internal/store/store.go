@@ -27,6 +27,7 @@ type App struct {
 	Summary   string            `json:"summary"`
 	Version   string            `json:"version"`
 	Port      int               `json:"port"`
+	ProxyPort int               `json:"proxyPort,omitempty"`
 	Status    string            `json:"status"`
 	Fields    map[string]string `json:"fields"`
 	Perms     []string          `json:"perms"`
@@ -73,6 +74,7 @@ CREATE TABLE IF NOT EXISTS apps (
   summary TEXT NOT NULL DEFAULT '',
   version TEXT NOT NULL DEFAULT '',
   port INTEGER NOT NULL,
+  proxy_port INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL,
   fields TEXT NOT NULL DEFAULT '{}',
   perms TEXT NOT NULL DEFAULT '[]',
@@ -111,7 +113,43 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
 	return &Store{db: db}, nil
+}
+
+// migrate adds columns missing from databases created before they existed.
+func migrate(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(apps)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var (
+			cid, notnull, pk int
+			name, typ        string
+			dflt             sql.NullString
+		)
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == "proxy_port" {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	if found {
+		return nil
+	}
+	_, err = db.Exec(`ALTER TABLE apps ADD COLUMN proxy_port INTEGER NOT NULL DEFAULT 0`)
+	return err
 }
 
 // Close closes the database.
@@ -204,11 +242,12 @@ func (s *Store) SaveApp(a *App) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO apps(id, name, summary, version, port, status, fields, perms, created_at)
-VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err = s.db.Exec(`INSERT INTO apps(id, name, summary, version, port, proxy_port, status, fields, perms, created_at)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET name = excluded.name, summary = excluded.summary, version = excluded.version,
-  port = excluded.port, status = excluded.status, fields = excluded.fields, perms = excluded.perms`,
-		a.ID, a.Name, a.Summary, a.Version, a.Port, a.Status, string(fields), string(perms), now())
+  port = excluded.port, proxy_port = excluded.proxy_port, status = excluded.status,
+  fields = excluded.fields, perms = excluded.perms`,
+		a.ID, a.Name, a.Summary, a.Version, a.Port, a.ProxyPort, a.Status, string(fields), string(perms), now())
 	return err
 }
 
@@ -218,9 +257,15 @@ func (s *Store) SetAppStatus(id, status string) error {
 	return err
 }
 
+// SetAppProxyPort records an app's proxy listener port.
+func (s *Store) SetAppProxyPort(id string, port int) error {
+	_, err := s.db.Exec(`UPDATE apps SET proxy_port = ? WHERE id = ?`, port, id)
+	return err
+}
+
 // ListApps returns all apps ordered by name.
 func (s *Store) ListApps() ([]App, error) {
-	rows, err := s.db.Query(`SELECT id, name, summary, version, port, status, fields, perms, created_at FROM apps ORDER BY name`)
+	rows, err := s.db.Query(`SELECT id, name, summary, version, port, proxy_port, status, fields, perms, created_at FROM apps ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +274,7 @@ func (s *Store) ListApps() ([]App, error) {
 	for rows.Next() {
 		var a App
 		var fields, perms string
-		if err := rows.Scan(&a.ID, &a.Name, &a.Summary, &a.Version, &a.Port, &a.Status, &fields, &perms, &a.CreatedAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.Name, &a.Summary, &a.Version, &a.Port, &a.ProxyPort, &a.Status, &fields, &perms, &a.CreatedAt); err != nil {
 			return nil, err
 		}
 		a.Fields = map[string]string{}
@@ -249,8 +294,8 @@ func (s *Store) ListApps() ([]App, error) {
 func (s *Store) GetApp(id string) (*App, error) {
 	var a App
 	var fields, perms string
-	err := s.db.QueryRow(`SELECT id, name, summary, version, port, status, fields, perms, created_at FROM apps WHERE id = ?`, id).
-		Scan(&a.ID, &a.Name, &a.Summary, &a.Version, &a.Port, &a.Status, &fields, &perms, &a.CreatedAt)
+	err := s.db.QueryRow(`SELECT id, name, summary, version, port, proxy_port, status, fields, perms, created_at FROM apps WHERE id = ?`, id).
+		Scan(&a.ID, &a.Name, &a.Summary, &a.Version, &a.Port, &a.ProxyPort, &a.Status, &fields, &perms, &a.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

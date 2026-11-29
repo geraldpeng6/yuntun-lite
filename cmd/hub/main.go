@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/geraldpeng6/yuntun-lite/internal/auth"
 	"github.com/geraldpeng6/yuntun-lite/internal/config"
 	"github.com/geraldpeng6/yuntun-lite/internal/httpapi"
+	"github.com/geraldpeng6/yuntun-lite/internal/proxy"
 	"github.com/geraldpeng6/yuntun-lite/internal/store"
 )
 
@@ -56,6 +58,31 @@ func run() error {
 		}
 	}
 
+	pm := proxy.NewManager(st, cfg.ProxyBase, cfg.HubPort, func(r *http.Request) (string, bool) {
+		sid, err := auth.Authenticate(st, r)
+		return sid, err == nil
+	})
+	defer pm.Close()
+	if apps, err := st.ListApps(); err != nil {
+		log.Warn("app proxy restore", "err", err)
+	} else {
+		for _, a := range apps {
+			if a.Status != "running" || a.Port <= 0 {
+				continue
+			}
+			port, err := pm.Ensure(a.ID, a.Port)
+			if err != nil {
+				log.Warn("app proxy", "app", a.ID, "err", err)
+				continue
+			}
+			if port != a.ProxyPort {
+				if err := st.SetAppProxyPort(a.ID, port); err != nil {
+					log.Warn("app proxy port", "app", a.ID, "err", err)
+				}
+			}
+		}
+	}
+
 	var version bool
 	flag.BoolVar(&version, "version", false, "print version and exit")
 	flag.Parse()
@@ -63,14 +90,24 @@ func run() error {
 		os.Stdout.WriteString(config.Version + "\n")
 		return nil
 	}
+	provider, err := agent.BuildProvider(os.Getenv("YUNTUN_AGENT_PROVIDER"))
+	if err != nil {
+		return err
+	}
+	mgr := agent.NewManager(st, agent.NewHub(), provider, filepath.Join(cfg.DataDir, "ws"))
+	if err := mgr.Recover(); err != nil {
+		return err
+	}
+	mgr.Start()
+	defer mgr.Close()
+	log.Info("agent ready", "provider", provider.Name())
 
 	srv := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           httpapi.New(cfg, st, agent.NewHub(), log),
+		Handler:           httpapi.New(cfg, st, mgr, pm, log),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-
 	errCh := make(chan error, 1)
 	go func() {
 		log.Info("hub listening", "addr", cfg.Addr, "version", config.Version)
