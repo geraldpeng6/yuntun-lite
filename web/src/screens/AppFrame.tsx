@@ -37,7 +37,19 @@ export function AppFrame({ id }: { id: string }) {
       }
       const { url } = await api.ticket(id);
       if (run !== token.current) return;
-      const probe = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+      let probe: Response;
+      try {
+        probe = await fetch(url, {
+          credentials: "include",
+          cache: "no-store",
+          mode: "cors",
+        });
+      } catch {
+        if (run !== token.current) return;
+        setDetail("The app didn't answer the availability check (network or CORS).");
+        setPhase("down");
+        return;
+      }
       if (run !== token.current) return;
       if (!probe.ok) {
         setDetail(`The hub answered ${probe.status} while opening the app.`);
