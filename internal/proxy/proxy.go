@@ -174,6 +174,13 @@ func (m *Manager) Close() {
 
 func (p *appProxy) handler() http.Handler {
 	return p.m.accessLog(p.id, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		setCORS(w.Header(), r, p.m)
+		if r.Method == http.MethodOptions {
+			w.Header().Set("Access-Control-Allow-Methods", "GET,HEAD,OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if !p.authorized(w, r) {
 			p.unauthorized(w, r)
 			return
@@ -221,6 +228,7 @@ func (p *appProxy) unauthorized(w http.ResponseWriter, r *http.Request) {
 // modifyResponse keeps cookies, redirects and framing usable behind the proxy.
 func (p *appProxy) modifyResponse(resp *http.Response) error {
 	resp.Header.Del("X-Frame-Options")
+	setCORS(resp.Header, resp.Request, p.m)
 	ancestor := "frame-ancestors *"
 	if origin := p.m.hubOrigin(resp.Request); origin != "" {
 		ancestor = "frame-ancestors " + origin
@@ -263,6 +271,38 @@ func (p *appProxy) modifyResponse(resp *http.Response) error {
 		}
 	}
 	return nil
+}
+
+// setCORS makes a response readable by the launcher when the request comes
+// from the hub origin (another port is another origin).
+func setCORS(h http.Header, r *http.Request, m *Manager) {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return
+	}
+	h.Add("Vary", "Origin")
+	if !sameOrigin(origin, m.hubOrigin(r)) {
+		h.Del("Access-Control-Allow-Origin")
+		h.Del("Access-Control-Allow-Credentials")
+		return
+	}
+	h.Set("Access-Control-Allow-Origin", origin)
+	h.Set("Access-Control-Allow-Credentials", "true")
+}
+
+func sameOrigin(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	ua, err := url.Parse(a)
+	if err != nil {
+		return false
+	}
+	ub, err := url.Parse(b)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
 }
 
 // hubOrigin is the launcher origin: the referer when it shares the app's host,

@@ -298,3 +298,75 @@ func TestWebSocketUpgrade(t *testing.T) {
 		t.Fatalf("echo %q", data)
 	}
 }
+
+func TestCORS(t *testing.T) {
+	up := upstreamPort(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// An upstream wildcard must not replace the credentials-safe origin.
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		io.WriteString(w, "ok")
+	}))
+	p := newTestProxy(t, up, func(*http.Request) (string, bool) { return "sid", true })
+	raw := "http://127.0.0.1:" + strconv.Itoa(p.port) + "/"
+	hub := "http://127.0.0.1:8096"
+
+	allowed := get(t, raw, func(r *http.Request) { r.Header.Set("Origin", hub) })
+	if got := allowed.Header.Get("Access-Control-Allow-Origin"); got != hub {
+		t.Fatalf("allow-origin %q", got)
+	}
+	if got := allowed.Header.Get("Access-Control-Allow-Credentials"); got != "true" {
+		t.Fatalf("allow-credentials %q", got)
+	}
+	if got := allowed.Header.Values("Vary"); !strings.Contains(strings.Join(got, ","), "Origin") {
+		t.Fatalf("vary %q", got)
+	}
+
+	denied := get(t, raw, func(r *http.Request) { r.Header.Set("Origin", "http://evil.test:8096") })
+	if got := denied.Header.Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("foreign origin allowed: %q", got)
+	}
+}
+
+func TestCORSPreflightSkipsAuth(t *testing.T) {
+	up := upstreamPort(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	p := newTestProxy(t, up, nil) // no session: preflight must still pass
+	raw := "http://127.0.0.1:" + strconv.Itoa(p.port) + "/probe"
+	hub := "http://127.0.0.1:8096"
+
+	preflight := func(origin string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodOptions, raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Access-Control-Request-Method", "GET")
+		resp, err := client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+
+	resp := preflight(hub)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != hub {
+		t.Fatalf("allow-origin %q", got)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Methods"); !strings.Contains(got, "GET") {
+		t.Fatalf("allow-methods %q", got)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Headers"); got != "Content-Type" {
+		t.Fatalf("allow-headers %q", got)
+	}
+
+	foreign := preflight("http://evil.test:8096")
+	if foreign.StatusCode != http.StatusNoContent {
+		t.Fatalf("foreign preflight status %d", foreign.StatusCode)
+	}
+	if got := foreign.Header.Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("foreign preflight allowed: %q", got)
+	}
+}
