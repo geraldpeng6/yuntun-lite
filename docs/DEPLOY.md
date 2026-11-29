@@ -34,24 +34,18 @@ Only `127.0.0.1:8096` (hub) and `127.0.0.1:9451-9499` (app proxies) are bound on
 
 ## Expose over Tailscale
 
-`install.sh` does this already; run it by hand only after port or host changes:
+No manual step: `install.sh` publishes the hub on `9443` and every proxy port `9451-9499` itself, one `tailscale serve --bg --https=<port>` per port. All 49 app slots are therefore reachable as `https://<host>.<tailnet>.ts.net:9451-9499` before any app exists. After a port or host change, re-run the installer instead of adding serve lines by hand; `tailscale serve status` shows the result.
 
-```sh
-tailscale serve --bg --https=9443 http://127.0.0.1:8096
-for p in $(seq 9451 9499); do tailscale serve --bg --https=$p http://127.0.0.1:$p; done
-tailscale serve status
-```
-
-The URL is `https://<host>.<tailnet>.ts.net:9443`. See [tailscale.md](tailscale.md).
+The hub URL is `https://<host>.<tailnet>.ts.net:9443`. See [tailscale.md](tailscale.md).
 
 ## Pair
 
 Open the URL from the install output and enter the code. The code is single-admin: after the first session `/api/pairing` returns it empty.
 
-To re-pair from scratch, delete the sessions and restart the hub:
+To re-pair from scratch, delete the sessions and the ticket-cookie secret, then restart the hub:
 
 ```sh
-sqlite3 /srv/yuntun-lite/data/yuntun.db 'DELETE FROM sessions;'
+sqlite3 /srv/yuntun-lite/data/yuntun.db 'DELETE FROM sessions; DELETE FROM meta WHERE k = '\''cookie_secret'\'';'
 docker compose -f /srv/yuntun-lite/src/deploy/compose.yaml restart hub
 ```
 
@@ -63,7 +57,7 @@ docker compose -f deploy/compose.yaml ps
 docker compose -f deploy/compose.yaml logs --tail 50 hub
 ```
 
-Install an app in the UI; it opens on its own port (`https://<host>…ts.net:9451/…`) with a one-time `?ticket=` in the URL that burns into a signed `tk_<id>` cookie and redirects to the clean URL. A `502` on an app port means its container is down: `docker compose -f /srv/yuntun-lite/apps/<id>/compose.yaml logs`.
+Install an app in the UI; it opens on its own port (`https://<host>…ts.net:9451/…`) with a one-time `?ticket=` in the URL that burns into an HMAC-signed `tk_<id>` cookie and redirects to the clean URL. A `502` on an app port means its container is down: `docker compose -f /srv/yuntun-lite/apps/<id>/compose.yaml logs`.
 
 Full loop without tailscale (Linux, Docker): `deploy/e2e.sh` builds, pairs, installs open-webui, checks a ticket and cookie, runs an echo chat turn and tears the stack down.
 
@@ -112,7 +106,8 @@ sudo rm -rf /srv/yuntun-lite
 ## Security notes
 
 - Nothing is published on the LAN. Keep `YUNTUN_COOKIE_SECURE=1`; the browser only ever sees Tailscale TLS.
-- `deploy/.env` (mode `0600`) holds the pairing code, and is the only secret. Rotate it by clearing `YUNTUN_PAIRING_CODE` after pairing and re-pairing when needed.
+- `deploy/.env` (mode `0600`) holds the pairing code. Clear `YUNTUN_PAIRING_CODE` after pairing and restart the hub so it no longer sits in the environment.
+- The database (`data/yuntun.db`) also holds the HMAC cookie secret and, when enabled, Codex credentials; back `data/` up as secrets. Rotating the `meta` row `cookie_secret` invalidates every `tk_<id>` cookie.
 - The container runs as uid/gid `10001` with a read-only root, `no-new-privileges` and the docker socket. The socket is effectively root on the host: anyone who can reach the hub can run containers.
 - `/srv/yuntun-lite/data/codex` is writable and holds Codex credentials in clear. Back it up or delete it with the rest of `data`.
 - App containers are reached only through the hub proxy; a ticket is single-use, 2 minutes, and its cookie is scoped to that app's origin.
