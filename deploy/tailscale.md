@@ -8,7 +8,7 @@ The hub binds `127.0.0.1:8096` and every installed app gets a loopback proxy lis
 
 ```sh
 tailscale serve --bg --https=9443 http://127.0.0.1:8096
-for p in $(seq 9451 9460); do tailscale serve --bg --https=$p http://127.0.0.1:$p; done
+for p in $(seq 9451 9499); do tailscale serve --bg --https=$p http://127.0.0.1:$p; done
 ```
 
 `--bg` keeps the mappings after the shell exits. The box is then reachable at `https://<host>.<tailnet>.ts.net:9443` from any device in the tailnet, with a real certificate; app `N` opens on `https://<host>.<tailnet>.ts.net:945<N>`.
@@ -16,7 +16,7 @@ for p in $(seq 9451 9460); do tailscale serve --bg --https=$p http://127.0.0.1:$
 ## Check it
 
 ```sh
-tailscale serve status          # 9443 -> 8096 and 9451-9460 -> themselves
+tailscale serve status          # 9443 -> 8096 and 9451-9499 -> themselves
 tailscale status                # box online, devices visible
 curl -fsS https://<host>.<tailnet>.ts.net:9443/api/status
 ```

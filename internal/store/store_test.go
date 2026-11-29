@@ -4,6 +4,9 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -203,5 +206,55 @@ func TestOpenMigratesLegacyAppsTable(t *testing.T) {
 	}
 	if again, err := st.GetApp("old"); err != nil || again.ProxyPort != 9462 {
 		t.Fatalf("migrated column: %+v %v", again, err)
+	}
+}
+
+func TestConsumeTicketConcurrent(t *testing.T) {
+	st := open(t)
+	if err := st.CreateTicket("h", "app", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var won, wrong atomic.Int32
+	for range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			app, err := st.ConsumeTicket("h")
+			if err != nil {
+				return
+			}
+			if app != "app" {
+				wrong.Add(1)
+			}
+			won.Add(1)
+		}()
+	}
+	wg.Wait()
+	if won.Load() != 1 || wrong.Load() != 0 {
+		t.Fatalf("ticket claimed %d times (%d wrong)", won.Load(), wrong.Load())
+	}
+	if _, err := st.ConsumeTicket("h"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("burnt ticket still present: %v", err)
+	}
+}
+
+func TestEffectiveFieldsRoundTrip(t *testing.T) {
+	st := open(t)
+	app := &App{ID: "demo", Name: "Demo", Port: 9100, Status: "running",
+		Fields: map[string]string{"generated": "secret-value"}}
+	if err := st.SaveApp(app); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetApp("demo")
+	if err != nil || got.Fields["generated"] != "secret-value" {
+		t.Fatalf("effective field lost: %+v %v", got, err)
+	}
+	var raw string
+	if err := st.db.QueryRow(`SELECT fields_json FROM apps WHERE id = 'demo'`).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(raw, "secret-value") {
+		t.Fatalf("fields_json not written: %q", raw)
 	}
 }

@@ -59,7 +59,7 @@ ENV YUNTUN_ADDR=127.0.0.1:8096 \
     HOME=/home/app
 
 USER 10001
-EXPOSE 8096 9451-9460
+EXPOSE 8096 9451-9499
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD wget -qO- http://127.0.0.1:8096/api/status || exit 1

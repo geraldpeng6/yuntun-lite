@@ -13,10 +13,11 @@ Hub base: same origin as the hub (`http://127.0.0.1:8096` locally, `https://<box
 | app proxy `:<proxyPort>` | valid one-time `ticket` query param, the app's ticket cookie, or a hub session cookie |
 | everything else under `/api/` | session cookie |
 
-- Session cookie `sid`: `HttpOnly`, `SameSite=Lax`, `Path=/`, 30 days, `Secure` when `YUNTUN_COOKIE_SECURE=1`.
+- Session cookie `yuntun_sid`: `HttpOnly`, `SameSite=Lax`, `Path=/`, 30 days, `Secure` when `YUNTUN_COOKIE_SECURE=1`. The `yuntun_` prefix keeps it apart from cookies apps set on their own ports.
+- Mutating `/api/*` requests (`POST`, `DELETE`, …) must carry `Origin` (or `Referer`) with the hub's host; anything else is `403`. The `events` WebSocket checks the same.
 - Unauthenticated API calls answer `401 {"error":"unpaired"}`.
 - Pairing code: 8 chars `XXXX-XXXX`, case-insensitive, printed once to the hub log, rotated on restart while unpaired.
-- A ticket is `POST /api/apps/:id/ticket`'s token in the returned URL: 64 hex chars, hashed at rest, single use, 2 minutes TTL. The first proxy hit carrying `?ticket=` burns it and answers with cookie `tk_<id>` (`HttpOnly`, `Path=/`, `SameSite=Lax`, `Secure` on HTTPS, 1 hour) scoped to that app's port. Tickets are not interchangeable between apps: the proxy compares the burned ticket's app id.
+- A ticket is `POST /api/apps/:id/ticket`'s token in the returned URL: 64 hex chars, hashed at rest, single use, 2 minutes TTL. The first proxy hit carrying `?ticket=` burns it, sets cookie `tk_<id>` (`HttpOnly`, `Path=/`, `SameSite=Lax`, `Secure` on HTTPS, 1 hour) scoped to that app's port, and redirects to the same URL without the ticket. The cookie value is `HMAC-SHA256(hub secret, app id)` hex, so a forged `tk_` cookie is refused and the cookie survives reloads even after the ticket burned. Tickets are not interchangeable between apps: the proxy compares the burned ticket's app id.
 
 Errors are always `{"error":"<message>"}` with a 4xx/5xx status.
 
@@ -48,11 +49,11 @@ Rules:
 
 - `id`: lowercase letters, digits and dashes, 3-40 chars, equal to the directory name.
 - `web.service` and `health.service` must name services in the stack; `web.port` is the container port, 1-65535; both paths start with `/`.
-- `permissions` ⊆ `net.egress`, `storage.share`, `docker.socket`, `devices.gpu`. A permission may be written as `{name, why}`.
+- `permissions` ⊆ `net.egress`, `storage.share`, `docker.socket`, `devices.gpu`. A permission may be written as `{name, why}`. Granted `storage.share` mounts `/srv/yuntun-lite/data/share` at `/share`; granted `docker.socket` mounts the host socket read-only; granted `devices.gpu` reserves all NVIDIA GPUs. A stack using `{{share}}` or the socket path needs the matching grant at install.
 - field keys are unique and match `[A-Za-z_][A-Za-z0-9_]*`; every field has a label.
 - every compose service needs a pinned `image` (`repo/name:tag`) and a network declared under `compose.networks`; the stack must declare `app` and each service joins it.
 - no authored `ports:`; the hub publishes `web.port` alone.
-- allowed placeholders are `{{data}}`, `{{url}}` and `{{field.KEY}}`; every `field.` reference must be declared.
+- allowed placeholders are `{{data}}`, `{{url}}`, `{{share}}` and `{{field.KEY}}`; every `field.` reference must be declared. A self-referential default (`default: "{{field.KEY}}"`) gets a random 32 byte hex secret at install and is kept in the app row.
 
 Install renders the manifest to `apps/<id>/compose.yaml`: request values win, then defaults (a default that is its own placeholder becomes a stable secret derived from the app id and key). `{{data}}` becomes `data/appdata/<id>`, `{{url}}` the app URL under `YUNTUN_PUBLIC_BASE`. Every service gets `restart: unless-stopped`, label `yuntun.app=<id>` and network `app`; only `web.service` gets `127.0.0.1:<hostPort>:<web.port>`. An unknown placeholder refuses the render.
 
@@ -76,7 +77,7 @@ No auth. Returns the current code while unpaired. `code` is `""` when already pa
 
 ### `POST /api/pair`
 
-No auth. Body `{"code":"K7QM-3ZPA","name":"jiale"}`; `name` defaults to `admin`. On success sets `sid` and returns `200 {"ok":true}`. Wrong code: `403`. Ten failures in a row rotate nothing; the code stays valid until restart.
+No auth. Body `{"code":"K7QM-3ZPA","name":"jiale"}`; `name` defaults to `admin`. On success sets `yuntun_sid` and returns `200 {"ok":true}`. Wrong code: `403`. Ten failures in a row rotate nothing; the code stays valid until restart.
 
 ### `GET /api/apps`
 
@@ -126,13 +127,13 @@ Allocates the proxy listener if this app has none, then mints a single-use ticke
 {"url":"https://box.ts.net:9451/open-webui/?ticket=9f1c…"}
 ```
 
-Send the browser to `url`; the proxy burns the ticket, sets `tk_<id>` and forwards to the app. The launcher uses this instead of framing a bare app URL, so the ticket appears once and the app's own cookies stay on its own port. `404` when not installed.
+Send the browser to `url`; the proxy burns the ticket, sets `tk_<id>` and redirects to the clean URL. The launcher uses this instead of framing a bare app URL, so the ticket appears once and the app's own cookies stay on its own port. `404` when not installed.
 
 ### App proxy ports (`127.0.0.1:9451-9499`)
 
-Each installed app gets its own loopback listener, so it has its own origin and its own cookie jar. The listener reverse-proxies to the app's `127.0.0.1:<port>`; `Host` becomes the upstream host. Response rewriting: `X-Frame-Options` dropped, `Content-Security-Policy: frame-ancestors <hub origin>` appended (or set alone), `Set-Cookie` retargeted to the browser origin with `Domain` dropped and `Secure` cleared on plain HTTP, loopback `Location` rewritten to the public host, other 3xx kept as-is.
+Each installed app gets its own loopback listener, so it has its own origin and its own cookie jar. The listener reverse-proxies to the app's `127.0.0.1:<port>`; `Host` becomes the upstream host. Response rewriting: `X-Frame-Options` dropped, `Content-Security-Policy: frame-ancestors <hub origin>` replacing any upstream `frame-ancestors` (or set alone), `Set-Cookie` retargeted to the browser origin with `Domain` dropped and `Secure` cleared on plain HTTP, loopback `Location` rewritten to the public host, other 3xx kept as-is.
 
-Unauthenticated request without a ticket → `302` to the launcher `/?app=<id>` (or `401` when the host is unknown). Unknown or another app's ticket → `401`. Installed app whose container is down → `502 app unreachable`.
+Unauthenticated request without a cookie or session → `302` to `YUNTUN_PUBLIC_BASE`+`/?app=<id>` (or `401` when no base is known). A burnt or foreign ticket without a cookie → the same bounce. Installed app whose container is down → `502 app unreachable`.
 
 ### `GET /app/:id` and `/app/:id/`
 

@@ -35,28 +35,12 @@ export function AppFrame({ id }: { id: string }) {
         setPhase("down");
         return;
       }
+      // The proxy turns the ticket into a cookie and redirects to the clean
+      // URL, so the frame can load the ticket URL directly. onLoad (with the
+      // timeout below) reports readiness instead of a separate probe that
+      // would burn the ticket first.
       const { url } = await api.ticket(id);
       if (run !== token.current) return;
-      let probe: Response;
-      try {
-        probe = await fetch(url, {
-          credentials: "include",
-          cache: "no-store",
-          mode: "cors",
-        });
-      } catch {
-        if (run !== token.current) return;
-        setDetail("The app didn't answer the availability check (network or CORS).");
-        setPhase("down");
-        return;
-      }
-      if (run !== token.current) return;
-      if (!probe.ok) {
-        setDetail(`The hub answered ${probe.status} while opening the app.`);
-        setPhase("down");
-        return;
-      }
-      probe.body?.cancel().catch(() => undefined);
       setSrc(url);
       setPhase("ready");
     } catch (err) {
@@ -69,6 +53,16 @@ export function AppFrame({ id }: { id: string }) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // An app that never fires onLoad is treated as down after 8 seconds.
+  useEffect(() => {
+    if (phase !== "ready" || loaded) return;
+    const timer = window.setTimeout(() => {
+      setDetail("The app didn't answer within 8 seconds.");
+      setPhase("down");
+    }, 8000);
+    return () => window.clearTimeout(timer);
+  }, [phase, loaded]);
 
   useEffect(() => {
     const timer = window.setInterval(async () => {

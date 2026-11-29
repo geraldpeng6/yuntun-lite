@@ -3,6 +3,7 @@
 package auth
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -16,14 +17,17 @@ import (
 	"github.com/geraldpeng6/yuntun-lite/internal/store"
 )
 
-// CookieName is the session cookie.
-const CookieName = "sid"
+// CookieName is the session cookie. The yuntun_ prefix keeps it apart from
+// cookies apps set on their own ports.
+const CookieName = "yuntun_sid"
 
 const (
 	// metaKeyHash holds the sha256 of the current pairing code.
 	metaKeyHash = "pairing_hash"
 	// metaKeyCode holds the plaintext code so the hub can re-show it while unpaired.
 	metaKeyCode = "pairing_code"
+	// metaKeyCookieSecret signs per-app ticket cookies; minted on first use.
+	metaKeyCookieSecret = "cookie_secret"
 )
 
 // ErrUnauthorized marks a missing or unknown session.
@@ -175,4 +179,46 @@ func IssueTicket(st *store.Store, appID string) (string, error) {
 // ConsumeTicket burns a ticket and returns the app it belongs to.
 func ConsumeTicket(st *store.Store, tok string) (string, error) {
 	return st.ConsumeTicket(Hash(tok))
+}
+
+// TicketCookieValue returns the signed value of appID's ticket cookie. The
+// value is an HMAC of the app id under the hub secret, so a cookie cannot be
+// forged and needs no database lookup.
+func TicketCookieValue(st *store.Store, appID string) (string, error) {
+	secret, err := cookieSecret(st)
+	if err != nil {
+		return "", err
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(appID))
+	return hex.EncodeToString(mac.Sum(nil)), nil
+}
+
+// CheckTicketCookie reports whether value is appID's valid ticket cookie.
+func CheckTicketCookie(st *store.Store, appID, value string) bool {
+	if value == "" {
+		return false
+	}
+	want, err := TicketCookieValue(st, appID)
+	if err != nil {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(value), []byte(want)) == 1
+}
+
+// cookieSecret returns the hub-wide cookie signing secret, minting and storing
+// one on first use. A concurrent mint keeps the first stored value.
+func cookieSecret(st *store.Store) (string, error) {
+	secret, err := st.Meta(metaKeyCookieSecret)
+	if err != nil || secret != "" {
+		return secret, err
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	if err := st.SetMetaIfEmpty(metaKeyCookieSecret, hex.EncodeToString(raw)); err != nil {
+		return "", err
+	}
+	return st.Meta(metaKeyCookieSecret)
 }

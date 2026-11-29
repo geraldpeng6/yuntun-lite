@@ -58,7 +58,7 @@ func run() error {
 		}
 	}
 
-	pm := proxy.NewManager(st, cfg.ProxyBase, cfg.HubPort, func(r *http.Request) (string, bool) {
+	pm := proxy.NewManager(st, cfg.ProxyBase, cfg.HubPort, cfg.PublicBase, func(r *http.Request) (string, bool) {
 		sid, err := auth.Authenticate(st, r)
 		return sid, err == nil
 	})
@@ -106,7 +106,10 @@ func run() error {
 		Addr:              cfg.Addr,
 		Handler:           httpapi.New(cfg, st, mgr, pm, log),
 		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		// WebSockets and agent streams outlive any fixed write deadline.
+		WriteTimeout: 0,
+		IdleTimeout:  120 * time.Second,
 	}
 	errCh := make(chan error, 1)
 	go func() {

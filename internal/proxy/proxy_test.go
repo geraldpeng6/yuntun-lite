@@ -55,7 +55,7 @@ func newTestProxy(t *testing.T, upstream int, session func(*http.Request) (strin
 		session = func(*http.Request) (string, bool) { return "", false }
 	}
 	base := freeBase(t)
-	m := NewManager(testStore(t), base, 8096, session)
+	m := NewManager(testStore(t), base, 8096, "", session)
 	m.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	t.Cleanup(m.Close)
 	port, err := m.Ensure("demo", upstream)
@@ -145,7 +145,7 @@ func TestNoCredentialRedirectsToHub(t *testing.T) {
 	}
 }
 
-func TestTicketSingleUse(t *testing.T) {
+func TestTicketBurnsIntoRedirectCookie(t *testing.T) {
 	st := testStore(t)
 	up := upstreamPort(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "ok")
@@ -156,31 +156,81 @@ func TestTicketSingleUse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw := "http://127.0.0.1:" + strconv.Itoa(p.port) + "/?ticket=" + tok
+	origin := "http://127.0.0.1:" + strconv.Itoa(p.port)
+	raw := origin + "/?ticket=" + tok
 
 	first := get(t, raw, nil)
-	if first.StatusCode != http.StatusOK {
-		t.Fatalf("ticket rejected: %d", first.StatusCode)
+	if first.StatusCode != http.StatusFound {
+		t.Fatalf("ticket hit not redirected: %d", first.StatusCode)
 	}
-	cookie := first.Header.Get("Set-Cookie")
-	if !strings.HasPrefix(cookie, TicketCookie+"demo=") || !strings.Contains(cookie, "HttpOnly") ||
-		!strings.Contains(cookie, "Path=/") || !strings.Contains(cookie, "Max-Age=3600") {
-		t.Fatalf("cookie %q", cookie)
+	// A relative Location keeps the redirect on the app's own origin.
+	if loc := first.Header.Get("Location"); loc != "/" {
+		t.Fatalf("redirect keeps the ticket or is wrong: %q", loc)
 	}
-	if strings.Contains(cookie, "Path=/app/") {
-		t.Fatalf("cookie is path-scoped: %q", cookie)
+	rawCookie := first.Header.Get("Set-Cookie")
+	if !strings.HasPrefix(rawCookie, TicketCookie+"demo=") || !strings.Contains(rawCookie, "HttpOnly") ||
+		!strings.Contains(rawCookie, "Path=/") || !strings.Contains(rawCookie, "SameSite=Lax") {
+		t.Fatalf("cookie %q", rawCookie)
+	}
+	var cookie *http.Cookie
+	for _, c := range first.Cookies() {
+		if c.Name == TicketCookie+"demo" {
+			cookie = c
+		}
+	}
+	if cookie == nil {
+		t.Fatal("no ticket cookie set")
+	}
+	if cookie.Value == tok || len(cookie.Value) != 64 {
+		t.Fatalf("cookie holds the ticket, not its signature: %q", cookie.Value)
 	}
 
+	// The signature alone passes, even while the URL still carries the burnt
+	// ticket (a stale bookmark).
+	for _, target := range []string{origin + "/", raw} {
+		resp := get(t, target, func(r *http.Request) { r.AddCookie(cookie) })
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s with cookie: %d", target, resp.StatusCode)
+		}
+	}
+
+	// Without the cookie the burnt ticket is refused and bounced to the hub.
 	replay := get(t, raw, nil)
 	if replay.StatusCode != http.StatusFound {
 		t.Fatalf("burnt ticket accepted: %d", replay.StatusCode)
 	}
+	if loc := replay.Header.Get("Location"); loc != "http://127.0.0.1:8096/?app=demo" {
+		t.Fatalf("burnt ticket bounced to %q", loc)
+	}
+}
 
-	withCookie := get(t, "http://127.0.0.1:"+strconv.Itoa(p.port)+"/", func(r *http.Request) {
-		r.AddCookie(&http.Cookie{Name: TicketCookie + "demo", Value: tok})
+func TestForgedTicketCookieRejected(t *testing.T) {
+	up := upstreamPort(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	p := newTestProxy(t, up, nil)
+	resp := get(t, "http://127.0.0.1:"+strconv.Itoa(p.port)+"/", func(r *http.Request) {
+		r.AddCookie(&http.Cookie{Name: TicketCookie + "demo", Value: strings.Repeat("0", 64)})
 	})
-	if withCookie.StatusCode != http.StatusOK {
-		t.Fatalf("cookie rejected: %d", withCookie.StatusCode)
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("forged cookie accepted: %d", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Set-Cookie"); got != "" {
+		t.Fatalf("forged cookie refreshed: %q", got)
+	}
+}
+
+func TestBounceUsesPublicBase(t *testing.T) {
+	up := upstreamPort(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	base := freeBase(t)
+	m := NewManager(testStore(t), base, 8096, "https://box.example.ts.net:9443/", nil)
+	m.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	t.Cleanup(m.Close)
+	port, err := m.Ensure("demo", up)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := get(t, "http://127.0.0.1:"+strconv.Itoa(port)+"/", nil)
+	if loc := resp.Header.Get("Location"); loc != "https://box.example.ts.net:9443/?app=demo" {
+		t.Fatalf("location %q", loc)
 	}
 }
 
@@ -197,12 +247,15 @@ func TestTicketForOtherAppRejected(t *testing.T) {
 	if resp.StatusCode != http.StatusFound {
 		t.Fatalf("foreign ticket accepted: %d", resp.StatusCode)
 	}
+	if got := resp.Header.Get("Set-Cookie"); got != "" {
+		t.Fatalf("foreign ticket left a cookie: %q", got)
+	}
 }
 
 func TestResponseFraming(t *testing.T) {
 	up := upstreamPort(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
 		w.Header().Set("Location", "http://127.0.0.1:1/next")
 		w.WriteHeader(http.StatusFound)
 	}))
@@ -216,8 +269,14 @@ func TestResponseFraming(t *testing.T) {
 		t.Fatalf("X-Frame-Options %q", got)
 	}
 	csp := resp.Header.Get("Content-Security-Policy")
+	if strings.Count(csp, "frame-ancestors") != 1 {
+		t.Fatalf("frame-ancestors not replaced: %q", csp)
+	}
 	if !strings.Contains(csp, "frame-ancestors http://127.0.0.1:8096") {
 		t.Fatalf("csp %q", csp)
+	}
+	if strings.Contains(csp, "'none'") {
+		t.Fatalf("upstream frame-ancestors kept: %q", csp)
 	}
 	if !strings.Contains(csp, "default-src 'self'") {
 		t.Fatalf("upstream policy dropped: %q", csp)
@@ -244,7 +303,7 @@ func TestBadGateway(t *testing.T) {
 
 func TestEnsureIsStableAndPortReused(t *testing.T) {
 	up := upstreamPort(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	m := NewManager(testStore(t), freeBase(t), 8096, nil)
+	m := NewManager(testStore(t), freeBase(t), 8096, "", nil)
 	m.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	t.Cleanup(m.Close)
 	first, err := m.Ensure("demo", up)

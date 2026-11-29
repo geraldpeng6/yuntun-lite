@@ -32,6 +32,10 @@ func valid() Spec {
 	}
 }
 
+func allPerms() []string {
+	return []string{"net.egress", "storage.share", "docker.socket", "devices.gpu"}
+}
+
 func TestLoadSeeds(t *testing.T) {
 	specs, err := Load("../../catalog/apps")
 	if err != nil {
@@ -46,12 +50,16 @@ func TestLoadSeeds(t *testing.T) {
 			t.Errorf("%s: web service not resolved", s.ID)
 		}
 		values := map[string]string{}
+		granted := []string{}
 		for _, f := range s.Fields {
 			if f.Required {
 				values[f.Key] = "x"
 			}
 		}
-		out, err := s.RenderCompose(9300+i, values, "/data", "https://box.example.ts.net/app/"+s.ID+"/")
+		for _, p := range s.Permissions {
+			granted = append(granted, p.Name)
+		}
+		out, err := s.RenderCompose(9300+i, values, "/data", "https://box.example.ts.net/app/"+s.ID+"/", granted)
 		if err != nil {
 			t.Errorf("%s: render: %v", s.ID, err)
 			continue
@@ -151,7 +159,7 @@ func TestRenderImmichGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := spec.RenderCompose(9410, nil, "/srv/yuntun-lite/data/appdata", "https://box.example.ts.net/app/immich/")
+	out, err := spec.RenderCompose(9410, nil, "/srv/yuntun-lite/data/appdata", "https://box.example.ts.net/app/immich/", allPerms())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,11 +221,11 @@ func TestRenderSelfDefaultIsStable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := spec.RenderCompose(9410, nil, "/data", "http://127.0.0.1:8096")
+	first, err := spec.RenderCompose(9410, nil, "/data", "http://127.0.0.1:8096", allPerms())
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := spec.RenderCompose(9410, nil, "/data", "http://127.0.0.1:8096")
+	second, err := spec.RenderCompose(9410, nil, "/data", "http://127.0.0.1:8096", allPerms())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +242,7 @@ func TestRenderRejectsUnknownPlaceholder(t *testing.T) {
 	s := valid()
 	s.Permissions = nil
 	s.Compose.Services["web"].Extra["command"] = "serve {{url}} {{nope}}"
-	if _, err := s.RenderCompose(9000, map[string]string{"api_key": "k"}, "/tmp/x", "http://h"); err == nil || !strings.Contains(err.Error(), "unknown placeholder") {
+	if _, err := s.RenderCompose(9000, map[string]string{"api_key": "k"}, "/tmp/x", "http://h", nil); err == nil || !strings.Contains(err.Error(), "unknown placeholder") {
 		t.Fatalf("want unknown placeholder error, got %v", err)
 	}
 }
@@ -242,7 +250,7 @@ func TestRenderRejectsUnknownPlaceholder(t *testing.T) {
 func TestRenderRequiresFields(t *testing.T) {
 	s := valid()
 	s.Fields[0].Required = true
-	if _, err := s.RenderCompose(9000, nil, "/tmp/x", "http://h"); err == nil {
+	if _, err := s.RenderCompose(9000, nil, "/tmp/x", "http://h", nil); err == nil {
 		t.Fatal("expected missing required field to fail")
 	}
 }
@@ -250,5 +258,90 @@ func TestRenderRequiresFields(t *testing.T) {
 func TestFindRejectsTraversal(t *testing.T) {
 	if _, err := Find(t.TempDir(), "../etc"); err == nil {
 		t.Fatal("expected ../etc to be rejected")
+	}
+}
+
+func TestRenderAppliesGrantedPerms(t *testing.T) {
+	s := valid()
+	plain, err := s.RenderCompose(9000, map[string]string{"api_key": "k"}, "/d/appdata", "http://h", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{dockerSocket, ":/share", "nvidia"} {
+		if strings.Contains(plain, want) {
+			t.Errorf("ungranted %q mounted", want)
+		}
+	}
+
+	out, err := s.RenderCompose(9000, map[string]string{"api_key": "k"}, "/d/appdata", "http://h", allPerms())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		dockerSocket + ":" + dockerSocket + ":ro",
+		"/d/share:/share",
+		"driver: nvidia",
+		"count: all",
+		"capabilities:",
+		"- gpu",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("granted perm missing %q\n%s", want, out)
+		}
+	}
+}
+
+func TestRenderSharePlaceholderNeedsPerm(t *testing.T) {
+	s := valid()
+	s.Compose.Services["web"].Extra["volumes"] = []any{"{{share}}/music:/music:ro"}
+	if _, err := s.RenderCompose(9000, map[string]string{"api_key": "k"}, "/d/appdata", "http://h", nil); err == nil ||
+		!strings.Contains(err.Error(), "storage.share") {
+		t.Fatalf("want storage.share error, got %v", err)
+	}
+	out, err := s.RenderCompose(9000, map[string]string{"api_key": "k"}, "/d/appdata", "http://h", []string{"storage.share"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "/d/share/music:/music:ro") {
+		t.Fatalf("share placeholder not substituted\n%s", out)
+	}
+}
+
+func TestRenderSocketNeedsPerm(t *testing.T) {
+	s := valid()
+	s.Compose.Services["web"].Extra["volumes"] = []any{dockerSocket + ":" + dockerSocket}
+	if _, err := s.RenderCompose(9000, map[string]string{"api_key": "k"}, "/d/appdata", "http://h", nil); err == nil ||
+		!strings.Contains(err.Error(), "docker.socket") {
+		t.Fatalf("want docker.socket error, got %v", err)
+	}
+	out, err := s.RenderCompose(9000, map[string]string{"api_key": "k"}, "/d/appdata", "http://h", []string{"docker.socket"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(out, dockerSocket+":"+dockerSocket) != 1 {
+		t.Fatalf("socket mounted twice\n%s", out)
+	}
+}
+
+func TestFillSelfDefaults(t *testing.T) {
+	s := valid()
+	s.Fields[0].Default = "{{field.api_key}}"
+	values := map[string]string{}
+	if err := s.FillSelfDefaults(values); err != nil {
+		t.Fatal(err)
+	}
+	secret := values["api_key"]
+	if len(secret) != 64 {
+		t.Fatalf("secret is not 32 bytes hex: %q", secret)
+	}
+	if err := s.FillSelfDefaults(values); err != nil || values["api_key"] != secret {
+		t.Fatalf("existing secret overwritten: %q %v", values["api_key"], err)
+	}
+	out, err := s.RenderCompose(9000, values, "/d", "http://h", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, secret) {
+		t.Fatalf("secret not rendered\n%s", out)
 	}
 }

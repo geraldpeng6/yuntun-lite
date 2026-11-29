@@ -24,9 +24,9 @@ deploy/install.sh
 - refuses to run without a reachable docker daemon, the compose plugin and a logged-in Tailscale
 - creates `/srv/yuntun-lite/{data,data/codex,apps}` mode `0750`, owner `10001`
 - writes `deploy/.env` mode `0600` with a random pairing code, `YUNTUN_COOKIE_SECURE=1`, `YUNTUN_AGENT_PROVIDER=echo`, the tailnet HTTPS base and the docker socket group; existing keys are never rewritten
-- opens 9443 and 9451-9460 in ufw when ufw is active
+- opens 9443 and 9451-9499 in ufw when ufw is active
 - `docker compose up -d --build`, waits for `/api/status`
-- maps 9443 and 9451-9460 with `tailscale serve --bg --https=<port>`
+- maps 9443 and 9451-9499 with `tailscale serve --bg --https=<port>`
 
 It finishes by printing the hub URL and the pairing code.
 
@@ -38,7 +38,7 @@ Only `127.0.0.1:8096` (hub) and `127.0.0.1:9451-9499` (app proxies) are bound on
 
 ```sh
 tailscale serve --bg --https=9443 http://127.0.0.1:8096
-for p in $(seq 9451 9460); do tailscale serve --bg --https=$p http://127.0.0.1:$p; done
+for p in $(seq 9451 9499); do tailscale serve --bg --https=$p http://127.0.0.1:$p; done
 tailscale serve status
 ```
 
@@ -63,7 +63,7 @@ docker compose -f deploy/compose.yaml ps
 docker compose -f deploy/compose.yaml logs --tail 50 hub
 ```
 
-Install an app in the UI; it opens on its own port (`https://<host>…ts.net:9451/…`) with a one-time `?ticket=` in the URL that burns into a `tk_<id>` cookie. A `502` on an app port means its container is down: `docker compose -f /srv/yuntun-lite/apps/<id>/compose.yaml logs`.
+Install an app in the UI; it opens on its own port (`https://<host>…ts.net:9451/…`) with a one-time `?ticket=` in the URL that burns into a signed `tk_<id>` cookie and redirects to the clean URL. A `502` on an app port means its container is down: `docker compose -f /srv/yuntun-lite/apps/<id>/compose.yaml logs`.
 
 Full loop without tailscale (Linux, Docker): `deploy/e2e.sh` builds, pairs, installs open-webui, checks a ticket and cookie, runs an echo chat turn and tears the stack down.
 

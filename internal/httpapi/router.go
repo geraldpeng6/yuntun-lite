@@ -63,7 +63,7 @@ func New(cfg *config.Config, st *store.Store, mgr *agent.Manager, pm *proxy.Mana
 	mux.HandleFunc("GET /app/{id}/", s.appRedirect)
 
 	mux.Handle("/", s.web())
-	return logRequests(log, mux)
+	return logRequests(log, s.csrf(mux))
 }
 
 func logRequests(log *slog.Logger, next http.Handler) http.Handler {
@@ -74,6 +74,58 @@ func logRequests(log *slog.Logger, next http.Handler) http.Handler {
 			log.Debug("request", "method", r.Method, "path", r.URL.Path, "dur", time.Since(start))
 		}
 	})
+}
+
+// csrf rejects mutating /api requests whose Origin (or Referer) is another
+// site. Browsers always send one for cross-site writes; other clients must too.
+func (s *Server) csrf(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+		default:
+			if strings.HasPrefix(r.URL.Path, "/api/") && !s.sameSite(r) {
+				writeErr(w, http.StatusForbidden, "cross-origin request")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// sameSite reports whether the request's Origin or Referer names a host the
+// hub answers on: the request host, the forwarded host, or PublicBase.
+func (s *Server) sameSite(r *http.Request) bool {
+	ref := r.Header.Get("Origin")
+	if ref == "" {
+		ref = r.Referer()
+	}
+	if ref == "" {
+		return false
+	}
+	u, err := url.Parse(ref)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	want := strings.ToLower(stripPort(u.Host))
+	candidates := []string{r.Host, r.Header.Get("X-Forwarded-Host")}
+	if s.cfg.PublicBase != "" {
+		if pu, err := url.Parse(s.cfg.PublicBase); err == nil {
+			candidates = append(candidates, pu.Host)
+		}
+	}
+	for _, c := range candidates {
+		if c != "" && strings.ToLower(stripPort(c)) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func stripPort(hostport string) string {
+	if host, _, err := net.SplitHostPort(hostport); err == nil {
+		return host
+	}
+	return strings.Trim(strings.TrimPrefix(hostport, "["), "]")
 }
 
 type authedFn func(http.ResponseWriter, *http.Request, string)
@@ -120,7 +172,7 @@ func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
 		Code string `json:"code"`
 		Name string `json:"name"`
 	}
-	if err := decode(w, r, &body); err != nil {
+	if err := decodeLimit(w, r, &body, 1<<10); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -251,7 +303,24 @@ func (s *Server) installApp(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	dataDir := filepath.Join(s.cfg.DataDir, "appdata")
 	appURL := s.appURL(r, proxyPort, spec.Web.Path)
-	compose, err := spec.RenderCompose(port, body.Fields, dataDir, appURL)
+	// Stored effective values win over the manifest defaults so a re-install or
+	// re-render keeps generated secrets; the request overrides stored values.
+	values := map[string]string{}
+	if existing, err := s.st.GetApp(id); err == nil {
+		for k, v := range existing.Fields {
+			values[k] = v
+		}
+	}
+	for k, v := range body.Fields {
+		if v != "" {
+			values[k] = v
+		}
+	}
+	if err := spec.FillSelfDefaults(values); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	compose, err := spec.RenderCompose(port, values, dataDir, appURL, perms)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -277,7 +346,7 @@ func (s *Server) installApp(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	if err := s.st.SaveApp(&store.App{
 		ID: id, Name: spec.Name, Summary: spec.Description, Version: spec.Version(),
-		Port: port, ProxyPort: proxyPort, Status: status, Fields: body.Fields, Perms: perms,
+		Port: port, ProxyPort: proxyPort, Status: status, Fields: values, Perms: perms,
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -552,6 +621,10 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "unpaired")
 		return
 	}
+	if !s.sameSite(r) {
+		writeErr(w, http.StatusForbidden, "cross-origin request")
+		return
+	}
 	id := r.PathValue("id")
 	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
 
@@ -666,8 +739,13 @@ func run(ctx context.Context, dir, bin string, args ...string) (string, error) {
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) error {
+	return decodeLimit(w, r, v, 1<<20)
+}
+
+// decodeLimit decodes a JSON body of at most limit bytes.
+func decodeLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
 	defer r.Body.Close()
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	dec.DisallowUnknownFields()
 	return dec.Decode(v)
 }

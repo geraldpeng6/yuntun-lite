@@ -110,3 +110,48 @@ func TestCodeIsStableAndAdoptable(t *testing.T) {
 		t.Fatal("old code still verifies after adopt")
 	}
 }
+
+func TestTicketCookieIsSigned(t *testing.T) {
+	st := newStore(t)
+	value, err := TicketCookieValue(st, "open-webui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(value) != 64 {
+		t.Fatalf("cookie value is not hex sha256: %q", value)
+	}
+	if !CheckTicketCookie(st, "open-webui", value) {
+		t.Fatal("valid cookie rejected")
+	}
+	again, err := TicketCookieValue(st, "open-webui")
+	if err != nil || again != value {
+		t.Fatalf("cookie value is not stable: %q %v", again, err)
+	}
+	if CheckTicketCookie(st, "other", value) {
+		t.Fatal("cookie accepted for another app")
+	}
+	for _, bogus := range []string{"", "deadbeef", strings.Repeat("0", 64)} {
+		if CheckTicketCookie(st, "open-webui", bogus) {
+			t.Fatalf("bogus value accepted: %q", bogus)
+		}
+	}
+	secret, err := st.Meta("cookie_secret")
+	if err != nil || len(secret) != 64 {
+		t.Fatalf("secret not persisted: %q %v", secret, err)
+	}
+}
+
+func TestTicketCookieSecretIsStable(t *testing.T) {
+	st := newStore(t)
+	if err := st.SetMetaIfEmpty("cookie_secret", "fixed"); err != nil {
+		t.Fatal(err)
+	}
+	value, err := TicketCookieValue(st, "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := TicketCookieValue(st, "app")
+	if value != want || !CheckTicketCookie(st, "app", value) {
+		t.Fatal("existing secret not reused")
+	}
+}

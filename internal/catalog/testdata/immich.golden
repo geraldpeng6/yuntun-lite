@@ -8,6 +8,14 @@ services:
       - ALL
     depends_on:
       - redis
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - capabilities:
+                - gpu
+              count: all
+              driver: nvidia
     environment:
       MACHINE_LEARNING_MODEL_REVISION: v2
     image: ghcr.io/immich-app/immich-machine-learning:v3.4.2
@@ -20,7 +28,17 @@ services:
       - no-new-privileges:true
     volumes:
       - /srv/yuntun-lite/data/appdata/immich/immich/model-cache:/cache
+      - /srv/yuntun-lite/data/share:/share
+      - /var/run/docker.sock:/var/run/docker.sock:ro
   postgres:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - capabilities:
+                - gpu
+              count: all
+              driver: nvidia
     environment:
       POSTGRES_DB: immich
       POSTGRES_INITDB_ARGS: --data-checksums
@@ -35,7 +53,17 @@ services:
     shm_size: 128mb
     volumes:
       - /srv/yuntun-lite/data/appdata/immich/immich/postgres:/var/lib/postgresql/data
+      - /srv/yuntun-lite/data/share:/share
+      - /var/run/docker.sock:/var/run/docker.sock:ro
   redis:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - capabilities:
+                - gpu
+              count: all
+              driver: nvidia
     image: docker.io/valkey/valkey:9
     labels:
       yuntun.app: immich
@@ -44,6 +72,8 @@ services:
     restart: unless-stopped
     volumes:
       - /srv/yuntun-lite/data/appdata/immich/immich/redis:/data
+      - /srv/yuntun-lite/data/share:/share
+      - /var/run/docker.sock:/var/run/docker.sock:ro
   server:
     cap_drop:
       - ALL
@@ -51,6 +81,14 @@ services:
       - postgres
       - redis
       - machine-learning
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - capabilities:
+                - gpu
+              count: all
+              driver: nvidia
     environment:
       DB_DATABASE_NAME: immich
       DB_HOSTNAME: postgres
@@ -70,3 +108,5 @@ services:
       - no-new-privileges:true
     volumes:
       - /srv/yuntun-lite/data/appdata/immich/immich:/data
+      - /srv/yuntun-lite/data/share:/share
+      - /var/run/docker.sock:/var/run/docker.sock:ro

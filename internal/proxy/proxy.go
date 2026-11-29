@@ -31,15 +31,16 @@ const SlotCount = 49
 
 // Manager owns the per-app listeners. Base is the first port below the slots
 // (9450 -> 9451..9499); HubPort is the hub's own port, used to tell the launcher
-// origin apart from the app origin.
+// origin apart from the app origin. PublicBase is the browser-visible hub
+// origin, used to bounce unauthorized browsers back to the launcher.
 type Manager struct {
-	Base    int
-	HubPort int
+	Base       int
+	HubPort    int
+	PublicBase string
 	// Session resolves a validated hub session id, if the request carries one.
-	Session func(*http.Request) (string, bool)
-	Store   *store.Store
-	Log     *slog.Logger
-
+	Session   func(*http.Request) (string, bool)
+	Store     *store.Store
+	Log       *slog.Logger
 	transport *http.Transport
 	mu        sync.Mutex
 	apps      map[string]*appProxy
@@ -56,17 +57,18 @@ type appProxy struct {
 }
 
 // NewManager builds a manager and returns it.
-func NewManager(st *store.Store, base, hubPort int, session func(*http.Request) (string, bool)) *Manager {
+func NewManager(st *store.Store, base, hubPort int, publicBase string, session func(*http.Request) (string, bool)) *Manager {
 	if session == nil {
 		session = func(*http.Request) (string, bool) { return "", false }
 	}
 	m := &Manager{
-		Base:    base,
-		HubPort: hubPort,
-		Session: session,
-		Store:   st,
-		Log:     slog.Default(),
-		apps:    map[string]*appProxy{},
+		Base:       base,
+		HubPort:    hubPort,
+		PublicBase: strings.TrimRight(publicBase, "/"),
+		Session:    session,
+		Store:      st,
+		Log:        slog.Default(),
+		apps:       map[string]*appProxy{},
 		transport: &http.Transport{
 			DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 			MaxIdleConnsPerHost:   16,
@@ -134,7 +136,10 @@ func (m *Manager) appProxy(id string, port, upstream int) *appProxy {
 	p.server = &http.Server{
 		Handler:           p.handler(),
 		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		// WebSockets and streaming bodies outlive any fixed write deadline.
+		WriteTimeout: 0,
+		IdleTimeout:  120 * time.Second,
 	}
 	return p
 }
@@ -181,43 +186,76 @@ func (p *appProxy) handler() http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		if !p.authorized(w, r) {
+		switch p.authorize(w, r) {
+		case authDenied:
 			p.unauthorized(w, r)
+			return
+		case authDone:
 			return
 		}
 		p.rp.ServeHTTP(w, r)
 	}))
 }
 
-// authorized accepts a ticket (burning it and leaving a cookie), the app's
-// ticket cookie, or a valid hub session.
-func (p *appProxy) authorized(w http.ResponseWriter, r *http.Request) bool {
+type authResult int
+
+const (
+	authPass authResult = iota
+	authDenied
+	// authDone means authorize already wrote the response.
+	authDone
+)
+
+// authorize passes a request that carries a valid ticket cookie or hub
+// session. A fresh ticket is burned into a cookie and answered with a redirect
+// to the same URL without it, so the ticket never stays in the address bar and
+// a reload still works. The cookie is checked before the ticket, so a URL whose
+// ticket was already used does not fail once the cookie exists.
+func (p *appProxy) authorize(w http.ResponseWriter, r *http.Request) authResult {
+	if c, err := r.Cookie(TicketCookie + p.id); err == nil && auth.CheckTicketCookie(p.m.Store, p.id, c.Value) {
+		return authPass
+	}
 	if tok := r.URL.Query().Get("ticket"); tok != "" {
 		appID, err := auth.ConsumeTicket(p.m.Store, tok)
-		if err != nil || appID != p.id {
-			return false
+		if err == nil && appID == p.id {
+			value, err := auth.TicketCookieValue(p.m.Store, p.id)
+			if err != nil {
+				return authDenied
+			}
+			http.SetCookie(w, &http.Cookie{
+				Name:     TicketCookie + p.id,
+				Value:    value,
+				Path:     "/",
+				HttpOnly: true,
+				SameSite: http.SameSiteLaxMode,
+				Secure:   scheme(r) == "https",
+				MaxAge:   3600,
+			})
+			http.Redirect(w, r, withoutTicket(r.URL), http.StatusFound)
+			return authDone
 		}
-		http.SetCookie(w, &http.Cookie{
-			Name:     TicketCookie + p.id,
-			Value:    tok,
-			Path:     "/",
-			HttpOnly: true,
-			SameSite: http.SameSiteLaxMode,
-			Secure:   scheme(r) == "https",
-			MaxAge:   3600,
-		})
-		return true
 	}
-	if c, err := r.Cookie(TicketCookie + p.id); err == nil && c.Value != "" {
-		return true
+	if _, ok := p.m.Session(r); ok {
+		return authPass
 	}
-	_, ok := p.m.Session(r)
-	return ok
+	return authDenied
+}
+
+// withoutTicket drops the ticket parameter and keeps the rest of the URL.
+func withoutTicket(u *url.URL) string {
+	c := *u
+	q := c.Query()
+	q.Del("ticket")
+	c.RawQuery = q.Encode()
+	return c.RequestURI()
 }
 
 // unauthorized bounces a browser back to the launcher; a bare client gets 401.
 func (p *appProxy) unauthorized(w http.ResponseWriter, r *http.Request) {
-	origin := p.m.hubOrigin(r)
+	origin := p.m.PublicBase
+	if origin == "" {
+		origin = p.m.hubOrigin(r)
+	}
 	if origin == "" {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -236,7 +274,7 @@ func (p *appProxy) modifyResponse(resp *http.Response) error {
 	if existing := resp.Header.Get("Content-Security-Policy"); existing != "" {
 		policies := strings.Split(existing, ",")
 		for i := range policies {
-			policies[i] = strings.TrimSpace(policies[i]) + "; " + ancestor
+			policies[i] = replaceFrameAncestors(policies[i], ancestor)
 		}
 		resp.Header.Set("Content-Security-Policy", strings.Join(policies, ", "))
 	} else {
@@ -271,6 +309,28 @@ func (p *appProxy) modifyResponse(resp *http.Response) error {
 		}
 	}
 	return nil
+}
+
+// replaceFrameAncestors swaps a policy's frame-ancestors directive for ours and
+// appends ours when the policy has none.
+func replaceFrameAncestors(policy, ancestor string) string {
+	parts := strings.Split(policy, ";")
+	out := parts[:0]
+	replaced := false
+	for _, part := range parts {
+		if f := strings.Fields(part); len(f) > 0 && strings.EqualFold(f[0], "frame-ancestors") {
+			if !replaced {
+				out = append(out, " "+ancestor)
+				replaced = true
+			}
+			continue
+		}
+		out = append(out, part)
+	}
+	if !replaced {
+		out = append(out, " "+ancestor)
+	}
+	return strings.Join(out, ";")
 }
 
 // setCORS makes a response readable by the launcher when the request comes

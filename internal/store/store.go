@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS apps (
   proxy_port INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL,
   fields TEXT NOT NULL DEFAULT '{}',
+  fields_json TEXT NOT NULL DEFAULT '{}',
   perms TEXT NOT NULL DEFAULT '[]',
   created_at INTEGER NOT NULL
 );
@@ -127,7 +128,7 @@ func migrate(db *sql.DB) error {
 		return err
 	}
 	defer rows.Close()
-	found := false
+	found := map[string]bool{}
 	for rows.Next() {
 		var (
 			cid, notnull, pk int
@@ -137,19 +138,24 @@ func migrate(db *sql.DB) error {
 		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
 			return err
 		}
-		if name == "proxy_port" {
-			found = true
-		}
+		found[name] = true
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
 	rows.Close()
-	if found {
-		return nil
+	for col, ddl := range map[string]string{
+		"proxy_port":  `ALTER TABLE apps ADD COLUMN proxy_port INTEGER NOT NULL DEFAULT 0`,
+		"fields_json": `ALTER TABLE apps ADD COLUMN fields_json TEXT NOT NULL DEFAULT '{}'`,
+	} {
+		if found[col] {
+			continue
+		}
+		if _, err := db.Exec(ddl); err != nil {
+			return err
+		}
 	}
-	_, err = db.Exec(`ALTER TABLE apps ADD COLUMN proxy_port INTEGER NOT NULL DEFAULT 0`)
-	return err
+	return nil
 }
 
 // Close closes the database.
@@ -170,6 +176,12 @@ func (s *Store) Meta(k string) (string, error) {
 // SetMeta upserts a meta value.
 func (s *Store) SetMeta(k, v string) error {
 	_, err := s.db.Exec(`INSERT INTO meta(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, k, v)
+	return err
+}
+
+// SetMetaIfEmpty stores a meta value only while the key is unset.
+func (s *Store) SetMetaIfEmpty(k, v string) error {
+	_, err := s.db.Exec(`INSERT INTO meta(k, v) VALUES(?, ?) ON CONFLICT(k) DO NOTHING`, k, v)
 	return err
 }
 
@@ -216,14 +228,13 @@ func (s *Store) CreateTicket(hash, appID string, ttl time.Duration) error {
 func (s *Store) ConsumeTicket(hash string) (string, error) {
 	var appID string
 	var exp int64
-	err := s.db.QueryRow(`SELECT app_id, expires_at FROM tickets WHERE hash = ?`, hash).Scan(&appID, &exp)
+	// One statement: the row leaves the table and carries its app id, so two
+	// concurrent hits can never both claim the same ticket.
+	err := s.db.QueryRow(`DELETE FROM tickets WHERE hash = ? RETURNING app_id, expires_at`, hash).Scan(&appID, &exp)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
 	if err != nil {
-		return "", err
-	}
-	if _, err := s.db.Exec(`DELETE FROM tickets WHERE hash = ?`, hash); err != nil {
 		return "", err
 	}
 	if exp < now() {
@@ -242,12 +253,14 @@ func (s *Store) SaveApp(a *App) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO apps(id, name, summary, version, port, proxy_port, status, fields, perms, created_at)
-VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	// fields holds what the admin typed, fields_json the effective values
+	// (generated secrets included) so a re-render reuses them.
+	_, err = s.db.Exec(`INSERT INTO apps(id, name, summary, version, port, proxy_port, status, fields, fields_json, perms, created_at)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET name = excluded.name, summary = excluded.summary, version = excluded.version,
   port = excluded.port, proxy_port = excluded.proxy_port, status = excluded.status,
-  fields = excluded.fields, perms = excluded.perms`,
-		a.ID, a.Name, a.Summary, a.Version, a.Port, a.ProxyPort, a.Status, string(fields), string(perms), now())
+  fields = excluded.fields, fields_json = excluded.fields_json, perms = excluded.perms`,
+		a.ID, a.Name, a.Summary, a.Version, a.Port, a.ProxyPort, a.Status, string(fields), string(fields), string(perms), now())
 	return err
 }
 
@@ -265,7 +278,7 @@ func (s *Store) SetAppProxyPort(id string, port int) error {
 
 // ListApps returns all apps ordered by name.
 func (s *Store) ListApps() ([]App, error) {
-	rows, err := s.db.Query(`SELECT id, name, summary, version, port, proxy_port, status, fields, perms, created_at FROM apps ORDER BY name`)
+	rows, err := s.db.Query(`SELECT id, name, summary, version, port, proxy_port, status, fields, fields_json, perms, created_at FROM apps ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -273,15 +286,14 @@ func (s *Store) ListApps() ([]App, error) {
 	var out []App
 	for rows.Next() {
 		var a App
-		var fields, perms string
-		if err := rows.Scan(&a.ID, &a.Name, &a.Summary, &a.Version, &a.Port, &a.ProxyPort, &a.Status, &fields, &perms, &a.CreatedAt); err != nil {
+		var fields, effective, perms string
+		if err := rows.Scan(&a.ID, &a.Name, &a.Summary, &a.Version, &a.Port, &a.ProxyPort, &a.Status, &fields, &effective, &perms, &a.CreatedAt); err != nil {
 			return nil, err
 		}
-		a.Fields = map[string]string{}
+		if a.Fields, err = mergeFields(fields, effective); err != nil {
+			return nil, err
+		}
 		a.Perms = []string{}
-		if err := json.Unmarshal([]byte(fields), &a.Fields); err != nil {
-			return nil, err
-		}
 		if err := json.Unmarshal([]byte(perms), &a.Perms); err != nil {
 			return nil, err
 		}
@@ -293,24 +305,38 @@ func (s *Store) ListApps() ([]App, error) {
 // GetApp returns one app.
 func (s *Store) GetApp(id string) (*App, error) {
 	var a App
-	var fields, perms string
-	err := s.db.QueryRow(`SELECT id, name, summary, version, port, proxy_port, status, fields, perms, created_at FROM apps WHERE id = ?`, id).
-		Scan(&a.ID, &a.Name, &a.Summary, &a.Version, &a.Port, &a.ProxyPort, &a.Status, &fields, &perms, &a.CreatedAt)
+	var fields, effective, perms string
+	err := s.db.QueryRow(`SELECT id, name, summary, version, port, proxy_port, status, fields, fields_json, perms, created_at FROM apps WHERE id = ?`, id).
+		Scan(&a.ID, &a.Name, &a.Summary, &a.Version, &a.Port, &a.ProxyPort, &a.Status, &fields, &effective, &perms, &a.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	a.Fields = map[string]string{}
-	a.Perms = []string{}
-	if err := json.Unmarshal([]byte(fields), &a.Fields); err != nil {
+	if a.Fields, err = mergeFields(fields, effective); err != nil {
 		return nil, err
 	}
+	a.Perms = []string{}
 	if err := json.Unmarshal([]byte(perms), &a.Perms); err != nil {
 		return nil, err
 	}
 	return &a, nil
+}
+
+// mergeFields layers the stored effective values over the submitted ones.
+func mergeFields(submitted, effective string) (map[string]string, error) {
+	out := map[string]string{}
+	if err := json.Unmarshal([]byte(submitted), &out); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(effective), &out); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = map[string]string{}
+	}
+	return out, nil
 }
 
 // DeleteApp removes an app row.

@@ -10,7 +10,7 @@ APP_GID=10001
 HUB_PORT=8096
 PUBLIC_PORT=9443
 PROXY_FIRST=9451
-PROXY_LAST=9460
+PROXY_LAST=9499
 
 log() { printf '==> %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -60,13 +60,34 @@ set_env() {
   grep -q "^$key=" "$ENV_FILE" || printf '%s=%s\n' "$key" "$value" >>"$ENV_FILE"
 }
 
-set_env YUNTUN_PAIRING_CODE "$(head -c 32 /dev/urandom | base32 | tr -d '=' | sed 's/^\(....\)\(....\).*/\1-\2/')"
+new_code() {
+  head -c 32 /dev/urandom | base32 | tr -d '=' | sed 's/^\(....\)\(....\).*/\1-\2/'
+}
+
+# ensure_pairing_code FILE: prints the file's pairing code, generating one when
+# the key is missing or (as in .env.example) present but empty.
+ensure_pairing_code() {
+  local file=$1 code
+  code=$(sed -n 's/^YUNTUN_PAIRING_CODE=//p' "$file" | tail -1)
+  if [ -n "$code" ]; then
+    printf '%s\n' "$code"
+    return
+  fi
+  code=$(new_code)
+  if grep -q '^YUNTUN_PAIRING_CODE=' "$file"; then
+    sed -i "s|^YUNTUN_PAIRING_CODE=.*|YUNTUN_PAIRING_CODE=$code|" "$file"
+  else
+    printf 'YUNTUN_PAIRING_CODE=%s\n' "$code" >>"$file"
+  fi
+  printf '%s\n' "$code"
+}
+
 set_env YUNTUN_COOKIE_SECURE 1
 set_env YUNTUN_AGENT_PROVIDER "${YUNTUN_AGENT_PROVIDER:-echo}"
 set_env YUNTUN_PUBLIC_BASE "$PUBLIC_BASE"
 set_env DOCKER_GID "$DOCKER_GID"
 
-CODE=$(sed -n 's/^YUNTUN_PAIRING_CODE=//p' "$ENV_FILE")
+CODE=$(ensure_pairing_code "$ENV_FILE")
 
 # Tailscale rides its own interface; ufw must let it through when active.
 if command -v ufw >/dev/null 2>&1 && run ufw status 2>/dev/null | grep -q 'Status: active'; then

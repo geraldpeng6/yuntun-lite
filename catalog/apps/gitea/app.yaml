@@ -10,7 +10,7 @@ compose:
   services:
     web:
       image: gitea/gitea:28.4
-      user: "1000:1000"
+      user: "10001:10001"
       environment:
         GITEA__server__ROOT_URL: "{{url}}"
         GITEA__server__DISABLE_SSH: "true"

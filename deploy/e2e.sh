@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end smoke of the deployed stack: build, pair, install open-webui
 # through the hub, use one ticket and its cookie, then one echo chat turn over
-# the events WebSocket. Requires Linux, Docker and free 8096/9451-9460.
+# the events WebSocket. Requires Linux, Docker and free 8096/9451-9499.
 set -euo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -67,13 +67,13 @@ done
 curl --noproxy '*' -fsS "$API/api/status" | jq -e '.paired == false' >/dev/null
 
 log "pairing"
-curl --noproxy '*' -fsS -c "$JAR" -X POST "$API/api/pair" \
+curl --noproxy '*' -fsS -c "$JAR" -X POST "$API/api/pair" -H "Origin: $API" \
   -H 'Content-Type: application/json' -d "{\"code\":\"$code\",\"name\":\"e2e\"}" |
   jq -e '.ok == true' >/dev/null
 curl --noproxy '*' -fsS -b "$JAR" "$API/api/status" | jq -e '.paired == true' >/dev/null
 
 log "installing open-webui (pulls its image)"
-curl --noproxy '*' -fsS --max-time 900 -b "$JAR" -X POST \
+curl --noproxy '*' -fsS --max-time 900 -b "$JAR" -X POST -H "Origin: $API" \
   "$API/api/apps/open-webui/install" -H 'Content-Type: application/json' -d '{}' >/tmp/e2e-install.json ||
   { run docker compose -f "$HERE/compose.yaml" logs --tail 80 hub >&2; cat /tmp/e2e-install.json >&2; die "install failed"; }
 jq -e '.ok == true' /tmp/e2e-install.json >/dev/null
@@ -88,11 +88,11 @@ done
 curl --noproxy '*' -fsS -b "$JAR" "http://127.0.0.1:$port/health" >/dev/null
 
 log "ticket"
-ticket_url=$(curl --noproxy '*' -fsS -b "$JAR" -X POST "$API/api/apps/open-webui/ticket" | jq -r .url)
+ticket_url=$(curl --noproxy '*' -fsS -b "$JAR" -X POST -H "Origin: $API" "$API/api/apps/open-webui/ticket" | jq -r .url)
 [ "${ticket_url#http}" != "$ticket_url" ] || die "ticket url is not absolute: $ticket_url"
 proxy_origin=$(printf '%s' "$ticket_url" | sed -E 's#^(https?://[^/]+).*#\1#')
 status=$(curl --noproxy '*' -sS -c "$TJAR" -o /dev/null -w '%{http_code}' "$ticket_url")
-case "$status" in 200|302) ;; *) die "ticket url answered $status" ;; esac
+[ "$status" = 302 ] || die "ticket url answered $status, want 302 with the cookie"
 status=$(curl --noproxy '*' -sSI -o /dev/null -w '%{http_code}' "$proxy_origin/")
 [ "$status" = 302 ] || die "unauthenticated proxy hit answered $status, want 302"
 # The first ticket hit left tk_<id>; that cookie alone must pass now.
@@ -100,8 +100,8 @@ status=$(curl --noproxy '*' -sS -b "$TJAR" -o /dev/null -w '%{http_code}' "$prox
 [ "$status" = 200 ] || die "ticket cookie hit answered $status, want 200"
 
 log "chat echo over websocket"
-sid=$(sed -n 's/.*[[:space:]]sid[[:space:]]\(.*\)$/\1/p' "$JAR" | tail -1)
-[ -n "$sid" ] || die "no sid cookie in jar"
-python3 "$HERE/e2e_ws.py" "$API" "sid=$sid"
+yuntun_sid=$(sed -n 's/.*[[:space:]]yuntun_sid[[:space:]]\(.*\)$/\1/p' "$JAR" | tail -1)
+[ -n "$yuntun_sid" ] || die "no yuntun_sid cookie in jar"
+python3 "$HERE/e2e_ws.py" "$API" "yuntun_sid=$yuntun_sid"
 
 log "e2e passed"

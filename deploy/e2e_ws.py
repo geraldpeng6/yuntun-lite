@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One echo chat turn against the hub over the events WebSocket.
 
-Usage: e2e_ws.py <api-base> <sid-cookie>
+Usage: e2e_ws.py <api-base> <yuntun_sid-cookie>
 Exits 0 once the assistant's "echo: ..." text event arrives.
 """
 import base64
@@ -25,7 +25,7 @@ def request(method, path, body=None):
         api + path,
         method=method,
         data=data,
-        headers={"Cookie": cookie, "Content-Type": "application/json"},
+        headers={"Cookie": cookie, "Content-Type": "application/json", "Origin": api},
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
         return resp.status, resp.read()

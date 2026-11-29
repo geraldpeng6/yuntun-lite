@@ -46,8 +46,9 @@ func Load() (*Config, error) {
 
 	if raw := os.Getenv("YUNTUN_PROXY_BASE"); raw != "" {
 		base, err := strconv.Atoi(raw)
-		if err != nil || base < 1024 || base > 65450 {
-			return nil, fmt.Errorf("YUNTUN_PROXY_BASE %q: want 1024-65450", raw)
+		// The manager listens on base+1..base+49, so base must leave room.
+		if err != nil || base < 1024 || base > 65486 {
+			return nil, fmt.Errorf("YUNTUN_PROXY_BASE %q: want 1024-65486", raw)
 		}
 		c.ProxyBase = base
 	} else {

@@ -2,6 +2,7 @@
 package catalog
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -101,6 +102,9 @@ var (
 	idRe          = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$`)
 	fieldKeyRe    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	placeholderRe = regexp.MustCompile(`\{\{([^{}]+)\}\}`)
+
+	// dockerSocket is the host socket the docker.socket permission mounts.
+	dockerSocket = "/var/run/docker.sock"
 
 	allowedPerms = map[string]bool{
 		"net.egress":    true,
@@ -286,7 +290,7 @@ func (s *Spec) Validate() error {
 func checkPlaceholders(s string, declared map[string]bool) error {
 	for _, m := range placeholderRe.FindAllStringSubmatch(s, -1) {
 		switch {
-		case m[1] == "data", m[1] == "url":
+		case m[1] == "data", m[1] == "url", m[1] == "share":
 		case strings.HasPrefix(m[1], "field."):
 			if key := strings.TrimPrefix(m[1], "field."); !declared[key] {
 				return fmt.Errorf("placeholder %q is not a declared field", m[0])
@@ -299,14 +303,28 @@ func checkPlaceholders(s string, declared map[string]bool) error {
 }
 
 // RenderCompose renders the manifest's stack for an install. Values override
-// fields, self-referential field defaults become a stable derived secret, and
-// only the web service gets a loopback host port.
-func (s *Spec) RenderCompose(hostPort int, values map[string]string, dataDir, publicURL string) (string, error) {
+// fields and only the web service gets a loopback host port. Callers that keep
+// values should run FillSelfDefaults first; a self-referential default left in
+// place falls back to a derived secret. Granted permissions add the matching
+// host wiring; a stack that needs one without the grant is refused.
+func (s *Spec) RenderCompose(hostPort int, values map[string]string, dataDir, publicURL string, perms []string) (string, error) {
 	if hostPort < 1 || hostPort > 65535 {
 		return "", errors.New("host port out of range")
 	}
 	if err := s.Validate(); err != nil {
 		return "", err
+	}
+	granted := make(map[string]bool, len(perms))
+	for _, p := range perms {
+		granted[p] = true
+	}
+
+	need := s.needPerms()
+	if need["storage.share"] && !granted["storage.share"] {
+		return "", errors.New(`compose uses the share folder but permission "storage.share" is not granted`)
+	}
+	if need["docker.socket"] && !granted["docker.socket"] {
+		return "", errors.New(`compose uses the docker socket but permission "docker.socket" is not granted`)
 	}
 
 	declared := make(map[string]bool, len(s.Fields))
@@ -359,10 +377,13 @@ func (s *Spec) RenderCompose(hostPort int, values map[string]string, dataDir, pu
 	}
 
 	data := filepath.Join(dataDir, s.ID)
+	share := filepath.Join(filepath.Dir(filepath.Clean(dataDir)), "share")
 	subst := func(v string) (string, error) {
 		var unknown string
 		out := placeholderRe.ReplaceAllStringFunc(v, func(m string) string {
 			switch {
+			case m == "{{share}}":
+				return share
 			case m == "{{data}}":
 				return data
 			case m == "{{url}}":
@@ -405,6 +426,15 @@ func (s *Spec) RenderCompose(hostPort int, values map[string]string, dataDir, pu
 		m["networks"] = nets
 		m["restart"] = "unless-stopped"
 		m["labels"] = mergeLabels(m["labels"], map[string]string{"yuntun.app": s.ID})
+		if granted["storage.share"] {
+			addVolume(m, share+":/share")
+		}
+		if granted["docker.socket"] {
+			addVolume(m, dockerSocket+":"+dockerSocket+":ro")
+		}
+		if granted["devices.gpu"] {
+			addGPU(m)
+		}
 		if name == s.Web.Service {
 			m["ports"] = []string{fmt.Sprintf("127.0.0.1:%d:%d", hostPort, s.Web.Port)}
 		}
@@ -438,6 +468,67 @@ func (s *Spec) RenderCompose(hostPort int, values map[string]string, dataDir, pu
 	return b.String(), nil
 }
 
+// needPerms reports which permission-gated host paths the stack already uses.
+func (s *Spec) needPerms() map[string]bool {
+	need := map[string]bool{}
+	visit := func(v string) {
+		if strings.Contains(v, "{{share}}") {
+			need["storage.share"] = true
+		}
+		if strings.Contains(v, dockerSocket) {
+			need["docker.socket"] = true
+		}
+	}
+	for _, svc := range s.Compose.Services {
+		_ = walkStrings(svc.Extra, func(v string) error { visit(v); return nil })
+		visit(svc.Image)
+	}
+	return need
+}
+
+// addVolume appends a mount unless the service already mounts its source.
+func addVolume(m map[string]any, vol string) {
+	source, _, _ := strings.Cut(vol, ":")
+	list := volumesOf(m)
+	for _, v := range list {
+		if existing, _ := v.(string); existing == source || strings.HasPrefix(existing, source+":") {
+			return
+		}
+	}
+	m["volumes"] = append(list, vol)
+}
+
+func volumesOf(m map[string]any) []any {
+	switch v := m["volumes"].(type) {
+	case []any:
+		return v
+	case []string:
+		out := make([]any, len(v))
+		for i, s := range v {
+			out[i] = s
+		}
+		return out
+	}
+	return nil
+}
+
+// addGPU reserves every GPU for the service.
+func addGPU(m map[string]any) {
+	deploy, _ := m["deploy"].(map[string]any)
+	if deploy == nil {
+		deploy = map[string]any{}
+	}
+	res, _ := deploy["resources"].(map[string]any)
+	if res == nil {
+		res = map[string]any{}
+	}
+	res["reservations"] = map[string]any{
+		"devices": []any{map[string]any{"driver": "nvidia", "count": "all", "capabilities": []any{"gpu"}}},
+	}
+	deploy["resources"] = res
+	m["deploy"] = deploy
+}
+
 // substituteFieldRefs replaces {{field.X}} with resolved values. A reference to
 // a field still in pending leaves the placeholder and reports true.
 func substituteFieldRefs(s string, vals, pending map[string]string) (out string, unresolved bool) {
@@ -463,6 +554,23 @@ func (s *Spec) HasPerm(name string) bool {
 		}
 	}
 	return false
+}
+
+// FillSelfDefaults writes a random 32 byte hex secret into values for every
+// self-referential field default that has none yet. Callers persist the filled
+// map and pass it back on a re-render so the secret stays put.
+func (s *Spec) FillSelfDefaults(values map[string]string) error {
+	for _, f := range s.Fields {
+		if values[f.Key] != "" || f.Default != "{{field."+f.Key+"}}" {
+			continue
+		}
+		raw := make([]byte, 32)
+		if _, err := rand.Read(raw); err != nil {
+			return err
+		}
+		values[f.Key] = hex.EncodeToString(raw)
+	}
+	return nil
 }
 
 // derivedSecret is a stable per-app, per-key secret for self-referential
