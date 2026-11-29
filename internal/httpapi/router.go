@@ -708,17 +708,48 @@ func (s *Server) web() http.Handler {
 	})
 }
 
-// allocPort picks the preferred port or the next free one above portBase.
+// App ports are handed out from these blocks first; the proxy range
+// (9451..9499) is reserved for proxy listeners and only used as a last resort.
+const (
+	appPortFirst  = 9100
+	appPortSecond = 9200
+	proxyPortMin  = 9451
+	proxyPortMax  = 9499
+)
+
+// allocPort picks the preferred port or the next free one above portBase. A
+// candidate must be both unclaimed in the DB and free to bind on loopback.
 func (s *Server) allocPort(preferred int) (int, error) {
 	used, err := s.st.UsedPorts()
 	if err != nil {
 		return 0, err
 	}
-	if !used[preferred] {
+	try := func(p int) bool {
+		if p < 1 || p > 65535 || used[p] {
+			return false
+		}
+		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
+		if err != nil {
+			return false
+		}
+		l.Close()
+		return true
+	}
+	if try(preferred) {
 		return preferred, nil
 	}
-	for p := s.portBase; p < s.portBase+400; p++ {
-		if !used[p] {
+	for _, r := range [][2]int{{appPortFirst, appPortFirst + 99}, {appPortSecond, appPortSecond + 99}} {
+		for p := r[0]; p <= r[1]; p++ {
+			if try(p) {
+				return p, nil
+			}
+		}
+	}
+	for p := s.portBase; p <= 65535; p++ {
+		if p >= proxyPortMin && p <= proxyPortMax {
+			continue
+		}
+		if try(p) {
 			return p, nil
 		}
 	}

@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -112,4 +114,93 @@ func TestPairBodyLimit(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("well-sized pair body rejected early: %d", rec.Code)
 	}
+}
+
+// holdPorts binds every port in the range on loopback and returns the blocked
+// set, which also records ports the host already holds.
+func holdPorts(t *testing.T, from, to int) map[int]bool {
+	t.Helper()
+	busy := map[int]bool{}
+	for p := from; p <= to; p++ {
+		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
+		if err != nil {
+			busy[p] = true // already taken by the host
+			continue
+		}
+		busy[p] = true
+		t.Cleanup(func() { l.Close() })
+	}
+	return busy
+}
+
+// nextFreePort returns the first usable app port above the first block.
+func nextFreePort(busy map[int]bool) int {
+	for p := appPortFirst; p <= 65535; p++ {
+		if p >= proxyPortMin && p <= proxyPortMax {
+			continue
+		}
+		if !busy[p] {
+			return p
+		}
+	}
+	return 0
+}
+
+func TestAllocPortSkipsBusyPorts(t *testing.T) {
+	cases := []struct {
+		name      string
+		from, to  int
+		preferred int
+	}{
+		{"preferred port held", 9100, 9100, 9100},
+		{"preferred block held", 9100, 9150, 9100},
+		{"first block held", 9100, 9200, 0},
+		{"proxy range skipped", 9100, 9450, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testServer(t)
+			s.portBase = appPortFirst
+			busy := holdPorts(t, tc.from, tc.to)
+			want := nextFreePort(busy)
+			if want == 0 {
+				t.Fatal("no free port in range")
+			}
+			got, err := s.allocPort(tc.preferred)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != want {
+				t.Fatalf("allocPort(%d) = %d, want %d", tc.preferred, got, want)
+			}
+			if got >= proxyPortMin && got <= proxyPortMax {
+				t.Fatalf("allocPort returned proxy port %d", got)
+			}
+		})
+	}
+}
+
+func TestAllocPortSkipsDBUsedPort(t *testing.T) {
+	s := testServer(t)
+	s.portBase = appPortFirst
+	if err := s.st.SaveApp(&store.App{ID: "taken", Name: "Taken", Port: 9300, Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:9300")
+	if err != nil {
+		t.Skipf("9300 already busy: %v", err)
+	}
+	l.Close()
+	got, err := s.allocPort(9300)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == 9300 {
+		t.Fatal("allocPort returned the DB-claimed port 9300")
+	}
+	l, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", got))
+	if err != nil {
+		t.Fatalf("allocPort returned unbindable %d: %v", got, err)
+	}
+	l.Close()
 }
