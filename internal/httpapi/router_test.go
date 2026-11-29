@@ -80,7 +80,7 @@ func TestCSRFExemptsReadsAndNonAPI(t *testing.T) {
 
 func TestCSRFAcceptsProxyHosts(t *testing.T) {
 	s := testServer(t)
-	s.cfg.PublicBase = "https://box.example.ts.net:9443"
+	s.cfg.PublicOrigin = "https://box.example.ts.net:9443"
 	hub := "http://127.0.0.1:8096/api/pair"
 
 	if got := csrfStatus(t, s, http.MethodPost, hub, map[string]string{
