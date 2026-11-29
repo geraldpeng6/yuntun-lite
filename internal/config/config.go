@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,8 +26,10 @@ type Config struct {
 	Host        string
 	Secure      bool
 	PairingCode string
-	// PublicBase is the externally reachable hub origin used for app URLs.
-	PublicBase string
+	// PublicOrigin is the externally reachable hub origin (scheme and
+	// host[:port]), used for framing, CORS and app URLs. Empty means the origin
+	// is derived from each request.
+	PublicOrigin string
 	// ProxyBase is the first port below the per-app proxy listeners.
 	ProxyBase int
 	// HubPort is the parsed port of Addr.
@@ -41,7 +44,13 @@ func Load() (*Config, error) {
 		AppsDir:    env("YUNTUN_APPS_DIR", "./apps"),
 		CatalogDir: env("YUNTUN_CATALOG_DIR", "./catalog/apps"),
 		WebDir:     env("YUNTUN_WEB_DIR", "./web/dist"),
-		PublicBase: strings.TrimRight(env("YUNTUN_PUBLIC_BASE", "http://127.0.0.1:8096"), "/"),
+	}
+	if raw := strings.TrimSpace(os.Getenv("YUNTUN_PUBLIC_BASE")); raw != "" {
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return nil, fmt.Errorf("YUNTUN_PUBLIC_BASE %q: want http(s)://host[:port]", raw)
+		}
+		c.PublicOrigin = u.Scheme + "://" + u.Host
 	}
 
 	if raw := os.Getenv("YUNTUN_PROXY_BASE"); raw != "" {

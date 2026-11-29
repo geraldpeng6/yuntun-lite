@@ -58,7 +58,7 @@ func run() error {
 		}
 	}
 
-	pm := proxy.NewManager(st, cfg.ProxyBase, cfg.HubPort, cfg.PublicBase, func(r *http.Request) (string, bool) {
+	pm := proxy.NewManager(st, cfg.ProxyBase, cfg.HubPort, cfg.PublicOrigin, func(r *http.Request) (string, bool) {
 		sid, err := auth.Authenticate(st, r)
 		return sid, err == nil
 	})

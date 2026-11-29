@@ -31,12 +31,13 @@ const SlotCount = 49
 
 // Manager owns the per-app listeners. Base is the first port below the slots
 // (9450 -> 9451..9499); HubPort is the hub's own port, used to tell the launcher
-// origin apart from the app origin. PublicBase is the browser-visible hub
-// origin, used to bounce unauthorized browsers back to the launcher.
+// origin apart from the app origin. LauncherOrigin is the browser-visible hub
+// origin, used for framing, CORS and unauthorized bounces; empty means derive
+// it from the request.
 type Manager struct {
-	Base       int
-	HubPort    int
-	PublicBase string
+	Base           int
+	HubPort        int
+	LauncherOrigin string
 	// Session resolves a validated hub session id, if the request carries one.
 	Session   func(*http.Request) (string, bool)
 	Store     *store.Store
@@ -57,18 +58,18 @@ type appProxy struct {
 }
 
 // NewManager builds a manager and returns it.
-func NewManager(st *store.Store, base, hubPort int, publicBase string, session func(*http.Request) (string, bool)) *Manager {
+func NewManager(st *store.Store, base, hubPort int, launcherOrigin string, session func(*http.Request) (string, bool)) *Manager {
 	if session == nil {
 		session = func(*http.Request) (string, bool) { return "", false }
 	}
 	m := &Manager{
-		Base:       base,
-		HubPort:    hubPort,
-		PublicBase: strings.TrimRight(publicBase, "/"),
-		Session:    session,
-		Store:      st,
-		Log:        slog.Default(),
-		apps:       map[string]*appProxy{},
+		Base:           base,
+		HubPort:        hubPort,
+		LauncherOrigin: strings.TrimRight(launcherOrigin, "/"),
+		Session:        session,
+		Store:          st,
+		Log:            slog.Default(),
+		apps:           map[string]*appProxy{},
 		transport: &http.Transport{
 			DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 			MaxIdleConnsPerHost:   16,
@@ -252,10 +253,7 @@ func withoutTicket(u *url.URL) string {
 
 // unauthorized bounces a browser back to the launcher; a bare client gets 401.
 func (p *appProxy) unauthorized(w http.ResponseWriter, r *http.Request) {
-	origin := p.m.PublicBase
-	if origin == "" {
-		origin = p.m.hubOrigin(r)
-	}
+	origin := p.m.launcherOrigin(r)
 	if origin == "" {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -268,7 +266,7 @@ func (p *appProxy) modifyResponse(resp *http.Response) error {
 	resp.Header.Del("X-Frame-Options")
 	setCORS(resp.Header, resp.Request, p.m)
 	ancestor := "frame-ancestors *"
-	if origin := p.m.hubOrigin(resp.Request); origin != "" {
+	if origin := p.m.launcherOrigin(resp.Request); origin != "" {
 		ancestor = "frame-ancestors " + origin
 	}
 	if existing := resp.Header.Get("Content-Security-Policy"); existing != "" {
@@ -278,7 +276,7 @@ func (p *appProxy) modifyResponse(resp *http.Response) error {
 		}
 		resp.Header.Set("Content-Security-Policy", strings.Join(policies, ", "))
 	} else {
-		resp.Header.Set("Content-Security-Policy", ancestor+"; base-uri 'self'")
+		resp.Header.Set("Content-Security-Policy", ancestor)
 	}
 
 	if loc := resp.Header.Get("Location"); loc != "" {
@@ -341,7 +339,7 @@ func setCORS(h http.Header, r *http.Request, m *Manager) {
 		return
 	}
 	h.Add("Vary", "Origin")
-	if !sameOrigin(origin, m.hubOrigin(r)) {
+	if !sameOrigin(origin, m.launcherOrigin(r)) && !sameOrigin(origin, m.hubOrigin(r)) {
 		h.Del("Access-Control-Allow-Origin")
 		h.Del("Access-Control-Allow-Credentials")
 		return
@@ -363,6 +361,15 @@ func sameOrigin(a, b string) bool {
 		return false
 	}
 	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
+}
+
+// launcherOrigin is the configured public origin, else the one derived from
+// the request.
+func (m *Manager) launcherOrigin(r *http.Request) string {
+	if m.LauncherOrigin != "" {
+		return m.LauncherOrigin
+	}
+	return m.hubOrigin(r)
 }
 
 // hubOrigin is the launcher origin: the referer when it shares the app's host,

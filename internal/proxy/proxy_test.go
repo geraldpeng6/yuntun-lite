@@ -301,6 +301,47 @@ func TestBadGateway(t *testing.T) {
 	}
 }
 
+func newPublicProxy(t *testing.T, upstream int, publicOrigin string) *testProxy {
+	t.Helper()
+	base := freeBase(t)
+	m := NewManager(testStore(t), base, 8096, publicOrigin, func(*http.Request) (string, bool) { return "sid", true })
+	m.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	t.Cleanup(m.Close)
+	port, err := m.Ensure("demo", upstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &testProxy{m: m, port: port, base: base}
+}
+
+func TestFrameAncestorsUsesPublicOrigin(t *testing.T) {
+	up := upstreamPort(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	p := newPublicProxy(t, up, "https://box.example.ts.net:9443")
+
+	resp := get(t, "http://127.0.0.1:"+strconv.Itoa(p.port)+"/", func(r *http.Request) {
+		r.Host = "127.0.0.1:8096"
+	})
+	if got := resp.Header.Get("Content-Security-Policy"); got != "frame-ancestors https://box.example.ts.net:9443" {
+		t.Fatalf("csp %q", got)
+	}
+}
+
+func TestCORSAcceptsPublicOrigin(t *testing.T) {
+	up := upstreamPort(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	p := newPublicProxy(t, up, "https://box.example.ts.net:9443")
+	origin := "https://box.example.ts.net:9443"
+
+	resp := get(t, "http://127.0.0.1:"+strconv.Itoa(p.port)+"/", func(r *http.Request) {
+		r.Header.Set("Origin", origin)
+	})
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != origin {
+		t.Fatalf("allow-origin %q", got)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Credentials"); got != "true" {
+		t.Fatalf("allow-credentials %q", got)
+	}
+}
+
 func TestEnsureIsStableAndPortReused(t *testing.T) {
 	up := upstreamPort(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	m := NewManager(testStore(t), freeBase(t), 8096, "", nil)

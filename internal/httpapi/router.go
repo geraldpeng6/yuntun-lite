@@ -93,7 +93,7 @@ func (s *Server) csrf(next http.Handler) http.Handler {
 }
 
 // sameSite reports whether the request's Origin or Referer names a host the
-// hub answers on: the request host, the forwarded host, or PublicBase.
+// hub answers on: the request host, the forwarded host, or PublicOrigin.
 func (s *Server) sameSite(r *http.Request) bool {
 	ref := r.Header.Get("Origin")
 	if ref == "" {
@@ -108,8 +108,8 @@ func (s *Server) sameSite(r *http.Request) bool {
 	}
 	want := strings.ToLower(stripPort(u.Host))
 	candidates := []string{r.Host, r.Header.Get("X-Forwarded-Host")}
-	if s.cfg.PublicBase != "" {
-		if pu, err := url.Parse(s.cfg.PublicBase); err == nil {
+	if s.cfg.PublicOrigin != "" {
+		if pu, err := url.Parse(s.cfg.PublicOrigin); err == nil {
 			candidates = append(candidates, pu.Host)
 		}
 	}

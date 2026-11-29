@@ -50,3 +50,42 @@ func TestProxyBaseDefaults(t *testing.T) {
 		t.Fatalf("default base %d", cfg.ProxyBase)
 	}
 }
+
+func loadWithPublic(t *testing.T, base string) (*Config, error) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("YUNTUN_ADDR", "127.0.0.1:8096")
+	t.Setenv("YUNTUN_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("YUNTUN_APPS_DIR", filepath.Join(dir, "apps"))
+	t.Setenv("YUNTUN_CATALOG_DIR", "../../catalog/apps")
+	t.Setenv("YUNTUN_PUBLIC_BASE", base)
+	return Load()
+}
+
+func TestPublicBaseParsesToOrigin(t *testing.T) {
+	cfg, err := loadWithPublic(t, " https://box.example.ts.net:9443/app/ ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PublicOrigin != "https://box.example.ts.net:9443" {
+		t.Fatalf("origin %q", cfg.PublicOrigin)
+	}
+}
+
+func TestPublicBaseEmptyDerivesLater(t *testing.T) {
+	cfg, err := loadWithPublic(t, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PublicOrigin != "" {
+		t.Fatalf("origin %q", cfg.PublicOrigin)
+	}
+}
+
+func TestPublicBaseRejectsInvalid(t *testing.T) {
+	for _, base := range []string{"box.example.ts.net:9443", "ftp://box.example.ts.net", "https://", "https://box:bad"} {
+		if _, err := loadWithPublic(t, base); err == nil {
+			t.Fatalf("%q accepted", base)
+		}
+	}
+}
