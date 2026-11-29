@@ -1,36 +1,52 @@
 # Deploy
 
-One Linux host, Docker, Tailscale. No host packages beyond docker + tailscale, no ports open to the internet.
+One Linux host, Docker, Tailscale. The box runs nothing but this stack; Tailscale is the whole perimeter, with one HTTPS port for the hub and one per app slot.
 
 ## Prerequisites
 
-- x86_64 or arm64 Linux with Docker Engine 24+ and the compose plugin
-- Tailscale up, MagicDNS on, the box named something you can type
-- `git`, `curl`
+- Debian 12+ / Ubuntu 24.04+ or Arch Linux, x86_64 or arm64
+- Docker Engine 24+ with the compose plugin, daemon running, your user in the `docker` group
+- Tailscale up on the box, MagicDNS on, a hostname you can type. Nothing else listens on the LAN
+- `git`, `curl`, `jq`
 
-## Steps
+The runtime image already carries the docker CLI and compose plugin, `codex` (via `@openai/codex`), `git` and `ripgrep`; do not install them on the host.
+
+## Install
 
 ```sh
-sudo install -d -m 0750 -o "$USER" -g "$USER" /srv/yuntun-lite
 git clone https://github.com/<you>/yuntun-lite /srv/yuntun-lite/src
 cd /srv/yuntun-lite/src
 deploy/install.sh
 ```
 
-`install.sh` is idempotent. It verifies docker and the compose plugin, creates `/srv/yuntun-lite/{data,apps}`, writes `deploy/.env` with a random pairing code (mode 0600) and `YUNTUN_COOKIE_SECURE=1`, opens 8096 in ufw when ufw is active, then `docker compose up -d --build` and waits for `/api/status`.
+`install.sh` is idempotent and re-runnable. It:
+
+- refuses to run without a reachable docker daemon, the compose plugin and a logged-in Tailscale
+- creates `/srv/yuntun-lite/{data,data/codex,apps}` mode `0750`, owner `10001`
+- writes `deploy/.env` mode `0600` with a random pairing code, `YUNTUN_COOKIE_SECURE=1`, `YUNTUN_AGENT_PROVIDER=echo`, the tailnet HTTPS base and the docker socket group; existing keys are never rewritten
+- opens 9443 and 9451-9460 in ufw when ufw is active
+- `docker compose up -d --build`, waits for `/api/status`
+- maps 9443 and 9451-9460 with `tailscale serve --bg --https=<port>`
+
+It finishes by printing the hub URL and the pairing code.
+
+Only `127.0.0.1:8096` (hub) and `127.0.0.1:9451-9499` (app proxies) are bound on the host. `compose.yaml` uses host networking because the hub opens its proxy listeners on loopback inside the container; a bridge port mapping would land on the container's `eth0` and miss them.
 
 ## Expose over Tailscale
 
+`install.sh` does this already; run it by hand only after port or host changes:
+
 ```sh
 tailscale serve --bg --https=9443 http://127.0.0.1:8096
+for p in $(seq 9451 9460); do tailscale serve --bg --https=$p http://127.0.0.1:$p; done
 tailscale serve status
 ```
 
-See [tailscale.md](tailscale.md). The hub stays on `127.0.0.1:8096`; only Tailscale reaches it.
+The URL is `https://<host>.<tailnet>.ts.net:9443`. See [tailscale.md](tailscale.md).
 
 ## Pair
 
-Open `https://<host>.<tailnet>.ts.net:9443`, enter the code from the install output (or `docker compose logs hub`), pick a name. The code is single-admin: once a session exists `/api/pairing` returns an empty code.
+Open the URL from the install output and enter the code. The code is single-admin: after the first session `/api/pairing` returns it empty.
 
 To re-pair from scratch, delete the sessions and restart the hub:
 
@@ -39,29 +55,64 @@ sqlite3 /srv/yuntun-lite/data/yuntun.db 'DELETE FROM sessions;'
 docker compose -f /srv/yuntun-lite/src/deploy/compose.yaml restart hub
 ```
 
-## Agent worker
-
-Not containerized yet. Run it beside the hub, in the repo you want the agent to work in:
+## Verify
 
 ```sh
-cd /srv/yuntun-lite/src && go run ./cmd/agent --workdir /srv/yuntun-lite/work
-```
-
-It shares `data/yuntun.db` with the hub and needs `codex` on `PATH` with credentials.
-
-## Operations
-
-```sh
+curl -fsS https://<host>.<tailnet>.ts.net:9443/api/status   # {"version":…,"paired":true,…}
 docker compose -f deploy/compose.yaml ps
-docker compose -f deploy/compose.yaml logs -f --tail 100 hub
-docker compose -f deploy/compose.yaml pull && docker compose -f deploy/compose.yaml up -d --build   # update
+docker compose -f deploy/compose.yaml logs --tail 50 hub
 ```
 
-Back up `/srv/yuntun-lite/data` (SQLite + app volumes) with the hub stopped.
+Install an app in the UI; it opens on its own port (`https://<host>…ts.net:9451/…`) with a one-time `?ticket=` in the URL that burns into a `tk_<id>` cookie. A `502` on an app port means its container is down: `docker compose -f /srv/yuntun-lite/apps/<id>/compose.yaml logs`.
+
+Full loop without tailscale (Linux, Docker): `deploy/e2e.sh` builds, pairs, installs open-webui, checks a ticket and cookie, runs an echo chat turn and tears the stack down.
+
+## Upgrade
+
+```sh
+cd /srv/yuntun-lite/src && git pull && deploy/install.sh
+```
+
+Re-running the installer rebuilds the image, refreshes the serve mappings and leaves sessions, apps and `.env` untouched. Back up first: `/srv/yuntun-lite/data` holds SQLite, chat history and app volumes.
+
+## Codex
+
+The default provider is `echo`, no model. For the real agent:
+
+1. `YUNTUN_AGENT_PROVIDER=codex` in `deploy/.env`
+2. log in once, as the container user, against the mounted home:
+
+   ```sh
+   docker compose -f deploy/compose.yaml run --rm --entrypoint codex hub login
+   ```
+
+   Credentials land in `/srv/yuntun-lite/data/codex`, which is mounted at `/home/app/.codex`.
+3. `docker compose up -d`
+
+The agent runs inside the hub with the repo workdir under `/srv/yuntun-lite`; it is not sandboxed beyond `no-new-privileges` and the container's user.
+
+## Uninstall
+
+```sh
+docker compose -f /srv/yuntun-lite/src/deploy/compose.yaml down -v
+tailscale serve reset
+sudo rm -rf /srv/yuntun-lite
+```
+
+`down -v` removes app containers and volumes; `rm -rf` removes the database, app data and Codex credentials. `tailscale serve reset` clears the port mappings.
 
 ## Troubleshooting
 
-- `docker: permission denied` → add the user to the `docker` group and re-login, or use sudo once.
-- Health check never passes → `docker compose logs hub`; a missing `web/dist` means the image build skipped the web stage.
-- Pairing screen loops → cookie dropped: check you are on `https://…:9443`, not loopback HTTP, and that `.env` has `YUNTUN_COOKIE_SECURE=1`.
-- `502` on an app → its container is down; `docker compose -f /srv/yuntun-lite/apps/<id>/compose.yaml logs`.
+- `docker: permission denied` → join the `docker` group and re-login, or run the installer with sudo.
+- Health check never passes → `docker compose -f deploy/compose.yaml logs hub`; a missing `web/dist` means the image build skipped the web stage.
+- Pairing screen loops → the cookie was dropped; use the `https://…:9443` URL, not loopback HTTP, and keep `YUNTUN_COOKIE_SECURE=1`.
+- App stays "starting" with HuggingFace timeouts → the host has no working IPv6 egress. The open-webui manifest already sets `HF_HUB_OFFLINE=1`; for other stacks add it too, or disable IPv6 for new containers with `sysctl -w net.ipv6.conf.default.disable_ipv6=1`.
+- An app answers `502` → its container is down; `docker compose -f /srv/yuntun-lite/apps/<id>/compose.yaml logs`.
+
+## Security notes
+
+- Nothing is published on the LAN. Keep `YUNTUN_COOKIE_SECURE=1`; the browser only ever sees Tailscale TLS.
+- `deploy/.env` (mode `0600`) holds the pairing code, and is the only secret. Rotate it by clearing `YUNTUN_PAIRING_CODE` after pairing and re-pairing when needed.
+- The container runs as uid/gid `10001` with a read-only root, `no-new-privileges` and the docker socket. The socket is effectively root on the host: anyone who can reach the hub can run containers.
+- `/srv/yuntun-lite/data/codex` is writable and holds Codex credentials in clear. Back it up or delete it with the rest of `data`.
+- App containers are reached only through the hub proxy; a ticket is single-use, 2 minutes, and its cookie is scoped to that app's origin.

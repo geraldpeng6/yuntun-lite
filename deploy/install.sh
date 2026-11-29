@@ -1,58 +1,102 @@
 #!/usr/bin/env bash
-# Installs yuntun-lite on one Linux host. Idempotent: safe to re-run.
+# Installs yuntun-lite on one Linux host reached over Tailscale.
+# Idempotent: safe to re-run. Existing .env values are kept.
 set -euo pipefail
 
 SRV=/srv/yuntun-lite
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-PORT=8096
+APP_UID=10001
+APP_GID=10001
+HUB_PORT=8096
+PUBLIC_PORT=9443
+PROXY_FIRST=9451
+PROXY_LAST=9460
 
 log() { printf '==> %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 [ "$(uname -s)" = Linux ] || die "Linux only"
 
+if [ "$(id -u)" -eq 0 ]; then
+  SUDO=()
+elif command -v sudo >/dev/null 2>&1; then
+  SUDO=(sudo)
+else
+  die "run as root, or install sudo"
+fi
+
+run() { "${SUDO[@]}" "$@"; }
+
 command -v docker >/dev/null 2>&1 || die "docker is required"
 docker info >/dev/null 2>&1 || die "docker daemon unreachable (start it, or add $USER to the docker group)"
-docker compose version >/dev/null 2>&1 || die "docker compose plugin is required"
+docker compose version >/dev/null 2>&1 || die "the docker compose plugin is required"
+command -v tailscale >/dev/null 2>&1 || die "tailscale is required"
+command -v jq >/dev/null 2>&1 || die "jq is required"
+command -v curl >/dev/null 2>&1 || die "curl is required"
 
-log "creating $SRV"
-sudo install -d -m 0750 -o "$(id -u)" -g "$(id -g)" "$SRV" "$SRV/data" "$SRV/apps"
-sudo chown -R "$(id -u):$(id -g)" "$SRV"
+TS_JSON=$(tailscale status --json 2>/dev/null) || die "tailscale status failed; is tailscaled running?"
+[ "$(jq -r '.BackendState // empty' <<<"$TS_JSON")" = "Running" ] || die "tailscale is not up (tailscale up)"
+TL_HOST=$(jq -r '.Self.DNSName // empty' <<<"$TS_JSON" | sed 's/\.$//')
+[ -n "$TL_HOST" ] || die "tailscale has no DNS name; enable MagicDNS (tailscale up --accept-dns)"
+PUBLIC_BASE="https://$TL_HOST:$PUBLIC_PORT"
+
+log "creating $SRV (owner $APP_UID, mode 0750)"
+run install -d -m 0750 -o "$APP_UID" -g "$APP_GID" \
+  "$SRV" "$SRV/data" "$SRV/data/codex" "$SRV/apps"
+
+DOCKER_GID=$(stat -c %g /var/run/docker.sock)
+[ -n "$DOCKER_GID" ] || die "cannot read the docker socket group"
 
 ENV_FILE="$HERE/.env"
 if [ ! -f "$ENV_FILE" ]; then
-  code=$(head -c 32 /dev/urandom | base32 | tr -d '=')
-  code="${code:0:4}-${code:4:4}"
   umask 077
-  {
-    echo "# generated $(date -u +%FT%TZ) by install.sh"
-    echo "YUNTUN_PAIRING_CODE=$code"
-    echo "YUNTUN_COOKIE_SECURE=1"
-  } >"$ENV_FILE"
-  log "pairing code: $code"
-  log "written to $ENV_FILE (also printed by the hub log on first boot)"
-else
-  log "keeping existing $ENV_FILE"
+  : >"$ENV_FILE"
 fi
+chmod 600 "$ENV_FILE"
 
-log "allowing ufw on $PORT if ufw is active"
-if command -v ufw >/dev/null 2>&1 && sudo -n ufw status 2>/dev/null | grep -q 'Status: active'; then
-  sudo -n ufw allow "$PORT/tcp" >/dev/null || log "ufw allow skipped"
+# set_env KEY VALUE: writes the key only when it is not there yet.
+set_env() {
+  local key=$1 value=$2
+  grep -q "^$key=" "$ENV_FILE" || printf '%s=%s\n' "$key" "$value" >>"$ENV_FILE"
+}
+
+set_env YUNTUN_PAIRING_CODE "$(head -c 32 /dev/urandom | base32 | tr -d '=' | sed 's/^\(....\)\(....\).*/\1-\2/')"
+set_env YUNTUN_COOKIE_SECURE 1
+set_env YUNTUN_AGENT_PROVIDER "${YUNTUN_AGENT_PROVIDER:-echo}"
+set_env YUNTUN_PUBLIC_BASE "$PUBLIC_BASE"
+set_env DOCKER_GID "$DOCKER_GID"
+
+CODE=$(sed -n 's/^YUNTUN_PAIRING_CODE=//p' "$ENV_FILE")
+
+# Tailscale rides its own interface; ufw must let it through when active.
+if command -v ufw >/dev/null 2>&1 && run ufw status 2>/dev/null | grep -q 'Status: active'; then
+  log "opening $PUBLIC_PORT and $PROXY_FIRST-$PROXY_LAST in ufw"
+  run ufw allow "$PUBLIC_PORT/tcp" >/dev/null || log "ufw rule skipped"
+  run ufw allow "$PROXY_FIRST:$PROXY_LAST/tcp" >/dev/null || log "ufw rule skipped"
 fi
 
 log "building and starting the hub"
 cd "$HERE"
-docker compose up -d --build
+run docker compose up -d --build
 
 log "waiting for health"
-for _ in $(seq 1 30); do
-  if curl -fsS "http://127.0.0.1:$PORT/api/status" >/dev/null 2>&1; then
-    log "hub is up: http://127.0.0.1:$PORT"
-    log "next: tailscale serve --bg --https=9443 http://127.0.0.1:$PORT"
-    exit 0
+for _ in $(seq 1 45); do
+  if curl --noproxy '*' -fsS "http://127.0.0.1:$HUB_PORT/api/status" >/dev/null 2>&1; then
+    break
   fi
   sleep 2
 done
+curl --noproxy '*' -fsS "http://127.0.0.1:$HUB_PORT/api/status" >/dev/null 2>&1 || {
+  run docker compose logs --tail 40 hub >&2 || true
+  die "hub did not become healthy; see the log above"
+}
 
-docker compose logs --tail 40 hub >&2 || true
-die "hub did not become healthy; see the log above"
+log "publishing the hub and app ports on the tailnet (HTTPS)"
+run tailscale serve --bg "--https=$PUBLIC_PORT" "http://127.0.0.1:$HUB_PORT" >/dev/null
+for port in $(seq "$PROXY_FIRST" "$PROXY_LAST"); do
+  run tailscale serve --bg "--https=$port" "http://127.0.0.1:$port" >/dev/null
+done
+
+log "hub: $PUBLIC_BASE"
+log "pairing code: $CODE"
+log "next: open $PUBLIC_BASE, enter the code, pick a name"

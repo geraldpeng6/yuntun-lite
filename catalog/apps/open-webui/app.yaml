@@ -19,6 +19,8 @@ compose:
         WEBUI_AUTH: "false"
         WEBUI_URL: "{{url}}"
         OPENAI_API_KEY: "{{field.OPENAI_API_KEY}}"
+        # Skip the HuggingFace HEAD check on boot; the image ships the model.
+        HF_HUB_OFFLINE: "1"
       volumes:
         - "{{data}}/open-webui:/app/backend/data"
       networks: [app]

@@ -1,8 +1,8 @@
 # API
 
-The hub's HTTP surface. One admin, cookie session, JSON everywhere.
+The hub's HTTP surface. One admin, cookie session, JSON everywhere. The hub listens on one port; every installed app gets its own loopback proxy port in `9451-9499` (`YUNTUN_PROXY_BASE`+1 and up), which `tailscale serve` republishes as its own HTTPS port.
 
-Base: same origin as the hub (`http://127.0.0.1:8096` locally, `https://<box>.ts.net:9443` through `tailscale serve`).
+Hub base: same origin as the hub (`http://127.0.0.1:8096` locally, `https://<box>.ts.net:9443` through `tailscale serve`). App base: `https://<box>.ts.net:<proxyPort>` — another port, same origin host.
 
 ## Auth model
 
@@ -10,13 +10,13 @@ Base: same origin as the hub (`http://127.0.0.1:8096` locally, `https://<box>.ts
 | --- | --- |
 | `GET /api/pairing` | none |
 | `POST /api/pair` | pairing code in body |
-| `/app/:id/*` | valid one-time `ticket` query param, or the app's ticket cookie, or a session |
+| app proxy `:<proxyPort>` | valid one-time `ticket` query param, the app's ticket cookie, or a hub session cookie |
 | everything else under `/api/` | session cookie |
 
 - Session cookie `sid`: `HttpOnly`, `SameSite=Lax`, `Path=/`, 30 days, `Secure` when `YUNTUN_COOKIE_SECURE=1`.
 - Unauthenticated API calls answer `401 {"error":"unpaired"}`.
 - Pairing code: 8 chars `XXXX-XXXX`, case-insensitive, printed once to the hub log, rotated on restart while unpaired.
-- A ticket is `POST /api/apps/:id/ticket`'s token: 64 hex chars, hashed at rest, single use, 2 minutes TTL. First `/app/:id/...` hit with `?ticket=` burns it and sets cookie `tk_<id>` (1 hour, path `/app/<id>/`).
+- A ticket is `POST /api/apps/:id/ticket`'s token in the returned URL: 64 hex chars, hashed at rest, single use, 2 minutes TTL. The first proxy hit carrying `?ticket=` burns it and answers with cookie `tk_<id>` (`HttpOnly`, `Path=/`, `SameSite=Lax`, `Secure` on HTTPS, 1 hour) scoped to that app's port. Tickets are not interchangeable between apps: the proxy compares the burned ticket's app id.
 
 Errors are always `{"error":"<message>"}` with a 4xx/5xx status.
 
@@ -100,13 +100,13 @@ One catalog entry, same fields plus `"app"` (the stored record) when installed. 
 
 Body `{"fields":{"POSTGRES_PASSWORD":"…"},"permissions":["net.egress"]}` (legacy `perms` is accepted). Unknown body keys are rejected.
 
-Hub allocates a loopback port (`web.port`, else first free ≥ 9100), renders `apps/<id>/compose.yaml`, runs `docker compose -p yuntun-<id> up -d --build`, records the app.
+Hub allocates a loopback port (`web.port`, else first free ≥ 9100) and the app's proxy port, renders `apps/<id>/compose.yaml`, runs `docker compose -p yuntun-<id> up -d --build`, records the app.
 
 ```json
-{"ok":true,"status":"running","port":9410,"url":"https://box.ts.net:9443/app/immich/"}
+{"ok":true,"status":"running","port":9410,"url":"https://box.ts.net:9451/immich/"}
 ```
 
-`url` is `<YUNTUN_PUBLIC_BASE>/app/<id><web.path>`; the base defaults to `http://127.0.0.1:8096`.
+`url` is `<scheme>://<request host>:<proxyPort><web.path>`; the scheme follows TLS or `X-Forwarded-Proto`, so it is the URL the caller itself can reach. `YUNTUN_PUBLIC_BASE` is not used for app URLs.
 
 - `400` missing required field, an undeclared permission, or a render error.
 - `409` no free port.
@@ -120,17 +120,23 @@ Re-install of an installed id re-renders and re-ups it with the new values.
 
 ### `POST /api/apps/:id/ticket`
 
+Allocates the proxy listener if this app has none, then mints a single-use ticket.
+
 ```json
-{"url":"/app/open-webui/?ticket=9f1c…"}
+{"url":"https://box.ts.net:9451/open-webui/?ticket=9f1c…"}
 ```
 
-`404` when not installed.
+Send the browser to `url`; the proxy burns the ticket, sets `tk_<id>` and forwards to the app. The launcher uses this instead of framing a bare app URL, so the ticket appears once and the app's own cookies stay on its own port. `404` when not installed.
 
-### `/app/:id/*`
+### App proxy ports (`127.0.0.1:9451-9499`)
 
-Reverse proxy to the app's `127.0.0.1:<port>`. Path prefix is stripped; `Host` becomes the upstream. Response rewriting: `Set-Cookie` paths prefixed with `/app/<id>/`, relative `Location` prefixed the same way, `X-Frame-Options` dropped, `Content-Security-Policy: frame-ancestors 'self'; base-uri 'self'` set so the launcher can frame it.
+Each installed app gets its own loopback listener, so it has its own origin and its own cookie jar. The listener reverse-proxies to the app's `127.0.0.1:<port>`; `Host` becomes the upstream host. Response rewriting: `X-Frame-Options` dropped, `Content-Security-Policy: frame-ancestors <hub origin>` appended (or set alone), `Set-Cookie` retargeted to the browser origin with `Domain` dropped and `Secure` cleared on plain HTTP, loopback `Location` rewritten to the public host, other 3xx kept as-is.
 
-Unauthenticated request without ticket → `302 /.?app=<id>`. Installed app whose container is down → `502`.
+Unauthenticated request without a ticket → `302` to the launcher `/?app=<id>` (or `401` when the host is unknown). Unknown or another app's ticket → `401`. Installed app whose container is down → `502 app unreachable`.
+
+### `GET /app/:id` and `/app/:id/`
+
+Legacy path form: `302` to the app's proxy URL on its own port, carrying a `ticket` query param through when one is supplied. Unauthenticated without a ticket → `302 /?app=<id>`; unknown id → `404`.
 
 ### `GET /api/chat/threads`
 

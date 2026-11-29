@@ -8,21 +8,34 @@ services:
     image: yuntun-lite/hub:dev
     container_name: yuntun-lite-hub
     restart: unless-stopped
+    # The hub binds every app proxy listener on 127.0.0.1 inside the container,
+    # so a bridge port mapping would land on the container's eth0 and miss.
+    # Host networking puts the hub and its listeners on the host loopback.
+    network_mode: host
+    # No ports: with host networking the hub binds 127.0.0.1:8096 and the app
+    # proxies 127.0.0.1:9451-9499 on the host directly.
     env_file:
       - path: .env
         required: false
     environment:
-      YUNTUN_ADDR: 0.0.0.0:8096
+      YUNTUN_ADDR: 127.0.0.1:8096
+      YUNTUN_PROXY_BASE: "9450"
+      YUNTUN_PUBLIC_BASE: ${YUNTUN_PUBLIC_BASE:-http://127.0.0.1:8096}
+      YUNTUN_AGENT_PROVIDER: ${YUNTUN_AGENT_PROVIDER:-echo}
       YUNTUN_DATA_DIR: /srv/yuntun-lite/data
       YUNTUN_APPS_DIR: /srv/yuntun-lite/apps
       YUNTUN_CATALOG_DIR: /app/catalog/apps
       YUNTUN_WEB_DIR: /app/web/dist
-      YUNTUN_PUBLIC_BASE: ${YUNTUN_PUBLIC_BASE:-http://127.0.0.1:8096}
-    ports:
-      - "127.0.0.1:8096:8096"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - /srv/yuntun-lite:/srv/yuntun-lite
+      - /srv/yuntun-lite/data/codex:/home/app/.codex
+    group_add:
+      - "${DOCKER_GID:-999}"
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=256m
+      - /home/app/.cache:mode=1777,size=64m
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8096/api/status"]
       interval: 30s
