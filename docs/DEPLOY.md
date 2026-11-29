@@ -107,7 +107,7 @@ sudo rm -rf /srv/yuntun-lite
 
 - Nothing is published on the LAN. Keep `YUNTUN_COOKIE_SECURE=1`; the browser only ever sees Tailscale TLS.
 - `deploy/.env` (mode `0600`) holds the pairing code. Clear `YUNTUN_PAIRING_CODE` after pairing and restart the hub so it no longer sits in the environment.
-- The database (`data/yuntun.db`) also holds the HMAC cookie secret and, when enabled, Codex credentials; back `data/` up as secrets. Rotating the `meta` row `cookie_secret` invalidates every `tk_<id>` cookie.
+- `data/yuntun.db` holds the HMAC cookie secret; `data/codex` is writable and holds Codex credentials in clear when enabled. Back `data/` up as secrets; rotating the `meta` row `cookie_secret` invalidates every `tk_<id>` cookie.
 - The container runs as uid/gid `10001` with a read-only root, `no-new-privileges` and the docker socket. The socket is effectively root on the host: anyone who can reach the hub can run containers.
 - `/srv/yuntun-lite/data/codex` is writable and holds Codex credentials in clear. Back it up or delete it with the rest of `data`.
 - App containers are reached only through the hub proxy; a ticket is single-use, 2 minutes, and its cookie is scoped to that app's origin.
