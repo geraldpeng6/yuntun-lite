@@ -1,0 +1,23 @@
+id: open-webui
+name: Open WebUI
+summary: Chat UI for local models, with a full admin panel.
+version: 0.6.5
+image: ghcr.io/open-webui/open-webui:v0.6.5
+port: 8080
+health_path: /health
+fields:
+  - key: webui_url
+    label: Public URL
+    required: false
+    default: http://localhost/
+  - key: webui_secret_key
+    label: Session secret
+    required: true
+    secret: true
+perms:
+  - name: network
+    why: Pulls models from the configured Ollama or OpenAI endpoint.
+  - name: files
+    why: Keeps uploads, the model list and chat history in its own volume.
+volumes:
+  - ./uploads:/app/backend/data/uploads

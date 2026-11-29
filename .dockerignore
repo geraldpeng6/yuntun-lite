@@ -1,0 +1,12 @@
+.git
+bin
+data
+apps
+web/node_modules
+web/dist
+*.db
+*.db-shm
+*.db-wal
+deploy/.env
+.github
+docs

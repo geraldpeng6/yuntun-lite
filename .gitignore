@@ -1,0 +1,18 @@
+# build output
+/bin/
+/web/dist/
+/web/node_modules/
+
+# runtime state
+/data/
+/apps/
+*.db
+*.db-shm
+*.db-wal
+/deploy/.env
+
+# editor / OS
+.DS_Store
+*.swp
+.idea/
+.vscode/

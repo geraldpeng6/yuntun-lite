@@ -1,0 +1,14 @@
+# Optional LAN front door. Tailscale is the default; this is for a phone on the
+# same Wi-Fi that cannot join the tailnet. TLS is Caddy's internal CA, so devices
+# must trust it once.
+#
+#   sudo caddy run --config deploy/Caddyfile --adapter caddyfile
+{
+	https_port 9450
+	local_certs
+}
+
+yuntun.lan {
+	tls internal
+	reverse_proxy 127.0.0.1:8096
+}

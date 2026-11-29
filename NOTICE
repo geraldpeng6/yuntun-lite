@@ -1,0 +1,16 @@
+yuntun-lite
+Copyright 2026 the yuntun-lite authors
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+
+Bundled dependencies:
+
+  github.com/coder/websocket   ISC
+  gopkg.in/yaml.v3             Apache-2.0 (MIT for the ported libyaml parts)
+  modernc.org/sqlite           BSD-3-Clause
+  react, react-dom             MIT
+  vite, @vitejs/plugin-react   MIT
+  typescript                   Apache-2.0
+
+The Apache-2.0 license text is in LICENSE.
