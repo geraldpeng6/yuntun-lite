@@ -17,6 +17,7 @@ services:
       YUNTUN_APPS_DIR: /srv/yuntun-lite/apps
       YUNTUN_CATALOG_DIR: /app/catalog/apps
       YUNTUN_WEB_DIR: /app/web/dist
+      YUNTUN_PUBLIC_BASE: ${YUNTUN_PUBLIC_BASE:-http://127.0.0.1:8096}
     ports:
       - "127.0.0.1:8096:8096"
     volumes:

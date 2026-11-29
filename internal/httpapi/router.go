@@ -170,11 +170,9 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request, _ string) {
 		return
 	}
 	out := make([]map[string]any, 0, len(specs))
-	for _, sp := range specs {
-		item := map[string]any{
-			"id": sp.ID, "name": sp.Name, "summary": sp.Summary, "version": sp.Version,
-			"perms": sp.Perms, "fields": sp.Fields, "installed": false,
-		}
+	for i := range specs {
+		sp := &specs[i]
+		item := s.specView(sp)
 		if a, ok := byID[sp.ID]; ok {
 			item["installed"] = true
 			item["status"] = a.Status
@@ -191,16 +189,22 @@ func (s *Server) getApp(w http.ResponseWriter, r *http.Request, _ string) {
 		writeErr(w, http.StatusNotFound, "unknown app")
 		return
 	}
-	resp := map[string]any{
-		"id": spec.ID, "name": spec.Name, "summary": spec.Summary, "version": spec.Version,
-		"perms": spec.Perms, "fields": spec.Fields, "installed": false,
-	}
+	resp := s.specView(spec)
 	if a, err := s.st.GetApp(spec.ID); err == nil {
 		resp["installed"] = true
 		resp["status"] = a.Status
 		resp["app"] = a
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// specView is the catalog card the launcher renders.
+func (s *Server) specView(spec *catalog.Spec) map[string]any {
+	return map[string]any{
+		"id": spec.ID, "name": spec.Name, "summary": spec.Description, "description": spec.Description,
+		"category": spec.Category, "icon": spec.Icon, "web": spec.Web,
+		"version": spec.Version(), "perms": spec.Permissions, "fields": spec.Fields, "installed": false,
+	}
 }
 
 func (s *Server) installApp(w http.ResponseWriter, r *http.Request, _ string) {
@@ -211,26 +215,32 @@ func (s *Server) installApp(w http.ResponseWriter, r *http.Request, _ string) {
 		return
 	}
 	var body struct {
-		Fields map[string]string `json:"fields"`
-		Perms  []string          `json:"perms"`
+		Fields      map[string]string `json:"fields"`
+		Permissions []string          `json:"permissions"`
+		Perms       []string          `json:"perms"` // legacy name
 	}
 	if err := decode(w, r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	for _, p := range body.Perms {
+	perms := body.Permissions
+	if len(perms) == 0 {
+		perms = body.Perms
+	}
+	for _, p := range perms {
 		if !spec.HasPerm(p) {
 			writeErr(w, http.StatusBadRequest, fmt.Sprintf("app does not declare permission %q", p))
 			return
 		}
 	}
-	port, err := s.allocPort(spec.Port)
+	port, err := s.allocPort(spec.Web.Port)
 	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
 	dataDir := filepath.Join(s.cfg.DataDir, "appdata")
-	compose, err := spec.RenderCompose(port, body.Fields, dataDir)
+	appURL := s.cfg.PublicBase + "/app/" + id + spec.Web.Path
+	compose, err := spec.RenderCompose(port, body.Fields, dataDir, appURL)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -255,8 +265,8 @@ func (s *Server) installApp(w http.ResponseWriter, r *http.Request, _ string) {
 		s.log.Error("install failed", "app", id, "err", err, "out", out)
 	}
 	if err := s.st.SaveApp(&store.App{
-		ID: id, Name: spec.Name, Summary: spec.Summary, Version: spec.Version,
-		Port: port, Status: status, Fields: body.Fields, Perms: body.Perms,
+		ID: id, Name: spec.Name, Summary: spec.Description, Version: spec.Version(),
+		Port: port, Status: status, Fields: body.Fields, Perms: perms,
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -265,7 +275,10 @@ func (s *Server) installApp(w http.ResponseWriter, r *http.Request, _ string) {
 	if status == "error" {
 		code = http.StatusBadGateway
 	}
-	writeJSON(w, code, map[string]any{"ok": status == "running", "status": status, "port": port})
+	writeJSON(w, code, map[string]any{
+		"ok": status == "running", "status": status, "port": port,
+		"url": appURL,
+	})
 }
 
 func (s *Server) deleteApp(w http.ResponseWriter, r *http.Request, _ string) {
@@ -276,12 +289,29 @@ func (s *Server) deleteApp(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	purge := r.URL.Query().Get("purge") == "1"
 	appDir := filepath.Join(s.cfg.AppsDir, id)
-	args := []string{"compose", "down"}
-	if purge {
-		args = append(args, "-v")
+	composeFile := filepath.Join(appDir, "compose.yaml")
+	if _, err := os.Stat(composeFile); err == nil {
+		args := []string{"compose", "-f", composeFile, "-p", "yuntun-" + id, "down"}
+		if purge {
+			args = append(args, "-v")
+		}
+		if out, err := run(r.Context(), s.cfg.AppsDir, "docker", args...); err != nil {
+			s.log.Warn("compose down", "app", id, "err", err, "out", out)
+		}
 	}
-	if out, err := run(r.Context(), appDir, "docker", args...); err != nil {
-		s.log.Warn("compose down", "app", id, "err", err, "out", out)
+	// Containers are labelled at render time; remove any the compose project no
+	// longer tracks.
+	out, err := run(r.Context(), s.cfg.AppsDir, "docker", "ps", "-aq", "--filter", "label=yuntun.app="+id)
+	if err != nil {
+		s.log.Warn("label lookup", "app", id, "err", err, "out", out)
+	} else if ids := strings.Fields(out); len(ids) > 0 {
+		rm := append([]string{"rm", "-f"}, ids...)
+		if purge {
+			rm = append(rm, "-v")
+		}
+		if out, err := run(r.Context(), s.cfg.AppsDir, "docker", rm...); err != nil {
+			s.log.Warn("label remove", "app", id, "err", err, "out", out)
+		}
 	}
 	_ = os.Remove(filepath.Join(appDir, "compose.yaml"))
 	if purge {

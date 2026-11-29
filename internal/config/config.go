@@ -23,6 +23,8 @@ type Config struct {
 	Host        string
 	Secure      bool
 	PairingCode string
+	// PublicBase is the externally reachable hub origin used for app URLs.
+	PublicBase string
 }
 
 // Load reads YUNTUN_* variables, applies defaults, and creates the data dirs.
@@ -33,6 +35,7 @@ func Load() (*Config, error) {
 		AppsDir:    env("YUNTUN_APPS_DIR", "./apps"),
 		CatalogDir: env("YUNTUN_CATALOG_DIR", "./catalog/apps"),
 		WebDir:     env("YUNTUN_WEB_DIR", "./web/dist"),
+		PublicBase: strings.TrimRight(env("YUNTUN_PUBLIC_BASE", "http://127.0.0.1:8096"), "/"),
 	}
 
 	host, err := os.Hostname()

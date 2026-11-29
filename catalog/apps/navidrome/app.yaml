@@ -1,0 +1,24 @@
+id: navidrome
+name: Navidrome
+description: Personal music server and Subsonic-compatible streaming API for your library.
+category: media
+icon: https://raw.githubusercontent.com/navidrome/navidrome/master/resources/logo-192x192.png
+web: { service: web, port: 4533, path: / }
+permissions: [net.egress, storage.share]
+health: { service: web, path: /ping }
+compose:
+  services:
+    web:
+      image: deluan/navidrome:0.65.0
+      environment:
+        ND_MUSICFOLDER: /music
+        ND_DATAFOLDER: /data
+        ND_PORT: "4533"
+      volumes:
+        - "{{data}}/music:/music:ro"
+        - "{{data}}/navidrome:/data"
+      networks: [app]
+      cap_drop: [ALL]
+      security_opt: ["no-new-privileges:true"]
+  networks:
+    app: {}

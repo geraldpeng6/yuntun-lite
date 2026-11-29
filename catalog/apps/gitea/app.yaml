@@ -1,0 +1,25 @@
+id: gitea
+name: Gitea
+description: Lightweight self-hosted Git service with issues, pull requests and CI hooks.
+category: dev
+icon: https://raw.githubusercontent.com/go-gitea/gitea/main/public/assets/img/logo.svg
+web: { service: web, port: 3000, path: / }
+permissions: [net.egress]
+health: { service: web, path: /api/healthz }
+compose:
+  services:
+    web:
+      image: gitea/gitea:28.4
+      user: "1000:1000"
+      environment:
+        GITEA__server__ROOT_URL: "{{url}}"
+        GITEA__server__DISABLE_SSH: "true"
+        GITEA__server__START_SSH_SERVER: "false"
+        GITEA__database__DB_TYPE: sqlite3
+      volumes:
+        - "{{data}}/gitea:/data"
+      networks: [app]
+      cap_drop: [ALL]
+      security_opt: ["no-new-privileges:true"]
+  networks:
+    app: {}

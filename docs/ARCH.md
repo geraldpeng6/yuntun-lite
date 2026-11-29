@@ -29,12 +29,18 @@ Both open the database with `journal_mode(WAL)`, `busy_timeout(5000)` and a sing
 | `internal/config` | env → typed settings, dir creation |
 | `internal/store` | schema + all SQL |
 | `internal/auth` | pairing code, session cookies, tickets |
-| `internal/catalog` | manifest load/validate, compose render |
+| `internal/catalog` | canonical app manifests, validation, multi-service compose render |
 | `internal/proxy` | `/app/:id/*` reverse proxy, header rewriting |
 | `internal/agent` | provider interface, codex adapter, event hub, runner |
 | `internal/httpapi` | routing only |
 
 `httpapi` never touches SQL directly and `store` never imports `http`.
+
+## Catalog
+
+`catalog/apps/<id>/app.yaml` is read-only and canonical. A manifest declares metadata, one `web` endpoint, a health probe, permissions (`net.egress`, `storage.share`, `docker.socket`, `devices.gpu`), prompted fields and a whole compose stack. Loading validates: id matches the directory, web and health services exist, images are pinned as `repo/name:tag`, every service joins a declared network, no `ports:` is authored, and every `{{field.KEY}}` names a declared field.
+
+Install renders the stack to `apps/<id>/compose.yaml`. Only `web.service` publishes a loopback port (`127.0.0.1:<allocated>:<web.port>`); every service gets network `app`, `restart: unless-stopped` and the `yuntun.app=<id>` label teardown sweeps on. `{{data}}` becomes `data/appdata/<id>`, `{{url}}` the app URL under `YUNTUN_PUBLIC_BASE`, `{{field.KEY}}` the install value; a field whose default is its own placeholder gets a stable secret derived from app id and key, so re-renders keep it. Unknown placeholders refuse the render.
 
 ## Trust boundaries
 

@@ -1,0 +1,21 @@
+id: uptime-kuma
+name: Uptime Kuma
+description: Uptime monitor with HTTP, TCP and push checks, status pages and alerts.
+category: monitoring
+icon: https://raw.githubusercontent.com/louislam/uptime-kuma/master/public/icon.svg
+web: { service: web, port: 3001, path: / }
+permissions: [net.egress]
+health: { service: web, path: /api/entry-page }
+compose:
+  services:
+    web:
+      image: louislam/uptime-kuma:2.5.12
+      environment:
+        UPTIME_KUMA_PORT: "3001"
+      volumes:
+        - "{{data}}/uptime-kuma:/app/data"
+      networks: [app]
+      cap_drop: [ALL]
+      security_opt: ["no-new-privileges:true"]
+  networks:
+    app: {}

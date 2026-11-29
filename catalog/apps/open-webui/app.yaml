@@ -1,23 +1,28 @@
 id: open-webui
 name: Open WebUI
-summary: Chat UI for local models, with a full admin panel.
-version: 0.6.5
-image: ghcr.io/open-webui/open-webui:v0.6.5
-port: 8080
-health_path: /health
+description: Self-hosted chat UI for local and remote LLMs, with RAG and user management.
+category: ai
+icon: https://raw.githubusercontent.com/open-webui/open-webui/main/static/favicon.png
+web: { service: web, port: 8080, path: / }
+permissions: [net.egress]
 fields:
-  - key: webui_url
-    label: Public URL
-    required: false
-    default: http://localhost/
-  - key: webui_secret_key
-    label: Session secret
-    required: true
+  - key: OPENAI_API_KEY
+    label: OpenAI API key
     secret: true
-perms:
-  - name: network
-    why: Pulls models from the configured Ollama or OpenAI endpoint.
-  - name: files
-    why: Keeps uploads, the model list and chat history in its own volume.
-volumes:
-  - ./uploads:/app/backend/data/uploads
+    required: false
+health: { service: web, path: /health }
+compose:
+  services:
+    web:
+      image: ghcr.io/open-webui/open-webui:main
+      environment:
+        WEBUI_AUTH: "false"
+        WEBUI_URL: "{{url}}"
+        OPENAI_API_KEY: "{{field.OPENAI_API_KEY}}"
+      volumes:
+        - "{{data}}/open-webui:/app/backend/data"
+      networks: [app]
+      cap_drop: [ALL]
+      security_opt: ["no-new-privileges:true"]
+  networks:
+    app: {}
