@@ -45,8 +45,8 @@ code="E2E-$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 log "pairing code $code"
 run docker compose -p yuntun-open-webui -f "$SRV/apps/open-webui/compose.yaml" down -v >/dev/null 2>&1 || true
 run docker compose -f "$HERE/compose.yaml" down -v >/dev/null 2>&1 || true
-run find "$SRV/data" "$SRV/apps" -mindepth 1 -maxdepth 1 ! -name codex -exec rm -rf {} +
 run install -d -m 0750 -o 10001 -g 10001 "$SRV" "$SRV/data" "$SRV/data/codex" "$SRV/apps"
+run find "$SRV/data" "$SRV/apps" -mindepth 1 -maxdepth 1 ! -name codex -exec rm -rf {} +
 umask 077
 {
   echo "YUNTUN_PAIRING_CODE=$code"
