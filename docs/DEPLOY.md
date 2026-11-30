@@ -13,7 +13,7 @@ The runtime image already carries the docker CLI and compose plugin, `codex` (vi
 
 ## App executor
 
-`YUNTUN_EXECUTOR` picks how installs and deletes run: `docker` (default), `casaos`, or `auto` (the default) — `auto` chooses CasaOS only when both `/var/run/casaos/app-management.url` and `/var/run/casaos/internal.secret` exist, and otherwise stays on Docker. The hub logs the executor it picked at startup.
+`YUNTUN_EXECUTOR` picks how installs and deletes run: `docker`, `casaos`, or `auto` (the default). `auto` uses CasaOS only when both `/var/run/casaos/app-management.url` and `/var/run/casaos/internal.secret` exist, and otherwise stays on Docker. The hub logs the executor it picked at startup.
 
 The Docker path is the one described below. The CasaOS path needs ReCasaOS installed and running on the same host, and is only usable when the hub can reach its loopback AppManagement API:
 
@@ -21,7 +21,6 @@ The Docker path is the one described below. The CasaOS path needs ReCasaOS insta
 - Set `YUNTUN_EXECUTOR=casaos` in `deploy/.env` (or leave `auto` to detect the files), then `docker compose -f deploy/compose.yaml up -d`.
 - CasaOS writes the app's compose file under `/var/lib/casaos/apps/yuntun-<id>` and its data under `/AppData/yuntun-<id>`; `/srv/yuntun-lite/apps/<id>` is not populated. Deletes go through CasaOS, and `purge` removes its config folder and AppData.
 - The API is loopback-only: run CasaOS and the hub on the same host. A remote CasaOS needs a loopback-reachable tunnel and the `YUNTUN_CASAOS_URL_FILE` / `YUNTUN_CASAOS_SECRET_FILE` overrides.
-
 
 ## Install
 
