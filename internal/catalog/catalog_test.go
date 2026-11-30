@@ -154,6 +154,21 @@ func TestValidateRejects(t *testing.T) {
 	}
 }
 
+// CasaOS takes the compose project name as its app id; it must be top-level.
+func TestRenderIncludesProjectName(t *testing.T) {
+	s := valid()
+	out, err := s.RenderCompose(9410, nil, "/srv/yuntun-lite/data/appdata", "https://box.example.ts.net/app/demo/", []string{"net.egress"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "\nname: yuntun-demo\n") {
+		t.Fatalf("project name missing:\n%s", out)
+	}
+	if strings.Index(out, "name: yuntun-demo") > strings.Index(out, "services:") {
+		t.Fatalf("project name must precede services:\n%s", out)
+	}
+}
+
 func TestRenderImmichGolden(t *testing.T) {
 	spec, err := Find("../../catalog/apps", "immich")
 	if err != nil {

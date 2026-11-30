@@ -8,6 +8,7 @@ A home AI box you can actually audit: one admin, one host, a PWA launcher for re
 
 - **Pairs one admin.** The hub prints an 8 character code on first boot; `POST /api/pair` trades it for an `HttpOnly` session cookie.
 - **Launches catalog apps.** `catalog/apps/<id>/app.yaml` declares image, port, fields and permissions. Install allocates a container port and a proxy port in `9451-9499`, renders a hardened compose file and `docker compose up -d --build`s it.
+- **Runs apps on Docker or CasaOS.** The default executor drives the Docker socket; with ReCasaOS installed, `YUNTUN_EXECUTOR=casaos` (or `auto`, the default, which detects its runtime files) hands the same rendered compose project to CasaOS AppManagement instead. CasaOS owns those app folders and keeps their data under its AppData.
 - **Serves each app on its own port.** The hub opens a loopback proxy listener per app and the launcher frames `https://<host>:<port>/`. Entry needs a hub session or a one-time ticket: the ticket is burned on first use and sets an HMAC-signed `tk_<id>` cookie scoped to that app's origin.
 - **Chats with an agent.** Threads, an append-only event log and a WebSocket stream carry `text|tool|question|diff|done|error` events from the worker to the browser.
 

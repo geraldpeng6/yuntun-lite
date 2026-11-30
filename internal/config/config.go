@@ -12,6 +12,13 @@ import (
 	"strings"
 )
 
+// Executor selects how apps are installed and removed.
+const (
+	ExecutorAuto   = "auto"
+	ExecutorDocker = "docker"
+	ExecutorCasaOS = "casaos"
+)
+
 // Version is stamped at build time with -ldflags "-X .../internal/config.Version=...".
 var Version = "0.1.0-dev"
 
@@ -26,6 +33,12 @@ type Config struct {
 	Host        string
 	Secure      bool
 	PairingCode string
+	// Executor is auto, docker or casaos. auto picks casaos when its runtime
+	// files exist and falls back to docker.
+	Executor string
+	// CasaOS runtime files grant the loopback API URL and its internal secret.
+	CasaOSURLFile    string
+	CasaOSSecretFile string
 	// PublicOrigin is the externally reachable hub origin (scheme and
 	// host[:port]), used for framing, CORS and app URLs. Empty means the origin
 	// is derived from each request.
@@ -39,11 +52,19 @@ type Config struct {
 // Load reads YUNTUN_* variables, applies defaults, and creates the data dirs.
 func Load() (*Config, error) {
 	c := &Config{
-		Addr:       env("YUNTUN_ADDR", "127.0.0.1:8096"),
-		DataDir:    env("YUNTUN_DATA_DIR", "./data"),
-		AppsDir:    env("YUNTUN_APPS_DIR", "./apps"),
-		CatalogDir: env("YUNTUN_CATALOG_DIR", "./catalog/apps"),
-		WebDir:     env("YUNTUN_WEB_DIR", "./web/dist"),
+		Addr:             env("YUNTUN_ADDR", "127.0.0.1:8096"),
+		DataDir:          env("YUNTUN_DATA_DIR", "./data"),
+		AppsDir:          env("YUNTUN_APPS_DIR", "./apps"),
+		CatalogDir:       env("YUNTUN_CATALOG_DIR", "./catalog/apps"),
+		WebDir:           env("YUNTUN_WEB_DIR", "./web/dist"),
+		Executor:         strings.ToLower(strings.TrimSpace(env("YUNTUN_EXECUTOR", ExecutorAuto))),
+		CasaOSURLFile:    env("YUNTUN_CASAOS_URL_FILE", "/var/run/casaos/app-management.url"),
+		CasaOSSecretFile: env("YUNTUN_CASAOS_SECRET_FILE", "/var/run/casaos/internal.secret"),
+	}
+	switch c.Executor {
+	case ExecutorAuto, ExecutorDocker, ExecutorCasaOS:
+	default:
+		return nil, fmt.Errorf("YUNTUN_EXECUTOR %q: want auto, docker or casaos", c.Executor)
 	}
 	if raw := strings.TrimSpace(os.Getenv("YUNTUN_PUBLIC_BASE")); raw != "" {
 		u, err := url.Parse(raw)

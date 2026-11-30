@@ -2,6 +2,7 @@ package config
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -14,6 +15,40 @@ func loadWithBase(t *testing.T, base string) (*Config, error) {
 	t.Setenv("YUNTUN_CATALOG_DIR", "../../catalog/apps")
 	t.Setenv("YUNTUN_PROXY_BASE", base)
 	return Load()
+}
+
+func TestExecutorDefaultsToAuto(t *testing.T) {
+	t.Setenv("YUNTUN_EXECUTOR", "")
+	cfg, err := loadWithBase(t, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Executor != ExecutorAuto {
+		t.Fatalf("executor %q", cfg.Executor)
+	}
+	if cfg.CasaOSURLFile != "/var/run/casaos/app-management.url" || cfg.CasaOSSecretFile != "/var/run/casaos/internal.secret" {
+		t.Fatalf("casaos files %q, %q", cfg.CasaOSURLFile, cfg.CasaOSSecretFile)
+	}
+}
+
+func TestExecutorAcceptsKnownValues(t *testing.T) {
+	for _, want := range []string{ExecutorAuto, ExecutorDocker, ExecutorCasaOS} {
+		t.Setenv("YUNTUN_EXECUTOR", strings.ToUpper(want))
+		cfg, err := loadWithBase(t, "")
+		if err != nil {
+			t.Fatalf("%s: %v", want, err)
+		}
+		if cfg.Executor != want {
+			t.Fatalf("executor %q, want %q", cfg.Executor, want)
+		}
+	}
+}
+
+func TestExecutorRejectsUnknown(t *testing.T) {
+	t.Setenv("YUNTUN_EXECUTOR", "podman")
+	if _, err := loadWithBase(t, ""); err == nil {
+		t.Fatal("unknown executor accepted")
+	}
 }
 
 func TestProxyBaseAllowsSlotRange(t *testing.T) {

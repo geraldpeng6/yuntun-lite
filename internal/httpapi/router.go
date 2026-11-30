@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -22,24 +21,26 @@ import (
 	"github.com/geraldpeng6/yuntun-lite/internal/auth"
 	"github.com/geraldpeng6/yuntun-lite/internal/catalog"
 	"github.com/geraldpeng6/yuntun-lite/internal/config"
+	"github.com/geraldpeng6/yuntun-lite/internal/executor"
 	"github.com/geraldpeng6/yuntun-lite/internal/proxy"
 	"github.com/geraldpeng6/yuntun-lite/internal/store"
 )
 
 // Server carries the dependencies of every handler.
 type Server struct {
-	cfg *config.Config
-	st  *store.Store
-	mgr *agent.Manager
-	pm  *proxy.Manager
-	log *slog.Logger
+	cfg  *config.Config
+	st   *store.Store
+	mgr  *agent.Manager
+	pm   *proxy.Manager
+	exec executor.Executor
+	log  *slog.Logger
 	// portBase is where dynamically allocated app ports start.
 	portBase int
 }
 
 // New builds the router.
-func New(cfg *config.Config, st *store.Store, mgr *agent.Manager, pm *proxy.Manager, log *slog.Logger) http.Handler {
-	s := &Server{cfg: cfg, st: st, mgr: mgr, pm: pm, log: log, portBase: 9100}
+func New(cfg *config.Config, st *store.Store, mgr *agent.Manager, pm *proxy.Manager, exec executor.Executor, log *slog.Logger) http.Handler {
+	s := &Server{cfg: cfg, st: st, mgr: mgr, pm: pm, exec: exec, log: log, portBase: 9100}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/status", s.status)
@@ -225,7 +226,7 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request, _ string) {
 		item := s.specView(sp)
 		if a, ok := byID[sp.ID]; ok {
 			item["installed"] = true
-			item["status"] = a.Status
+			item["status"] = s.refreshStatus(r.Context(), &a)
 			item["port"] = a.Port
 			if p, err := s.ensureProxy(&a); err == nil {
 				item["proxyPort"] = p
@@ -246,6 +247,7 @@ func (s *Server) getApp(w http.ResponseWriter, r *http.Request, _ string) {
 	resp := s.specView(spec)
 	if a, err := s.st.GetApp(spec.ID); err == nil {
 		resp["installed"] = true
+		a.Status = s.refreshStatus(r.Context(), a)
 		resp["status"] = a.Status
 		resp["app"] = a
 		if p, err := s.ensureProxy(a); err == nil {
@@ -254,6 +256,22 @@ func (s *Server) getApp(w http.ResponseWriter, r *http.Request, _ string) {
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// refreshStatus asks the executor for the live state. A missing app or a
+// backend error leaves the stored status alone.
+func (s *Server) refreshStatus(ctx context.Context, a *store.App) string {
+	if s.exec == nil {
+		return a.Status
+	}
+	status, err := s.exec.Status(ctx, a.ID)
+	if err != nil || status == "" {
+		return a.Status
+	}
+	if status != a.Status {
+		_ = s.st.SetAppStatus(a.ID, status)
+	}
+	return status
 }
 
 // specView is the catalog card the launcher renders.
@@ -325,24 +343,15 @@ func (s *Server) installApp(w http.ResponseWriter, r *http.Request, _ string) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	appDir := filepath.Join(s.cfg.AppsDir, id)
-	if err := os.MkdirAll(appDir, 0o750); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
 	if err := os.MkdirAll(filepath.Join(dataDir, id), 0o750); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := os.WriteFile(filepath.Join(appDir, "compose.yaml"), []byte(compose), 0o640); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	status := "running"
-	if out, err := composeUp(r.Context(), appDir); err != nil {
+	if err := s.exec.Install(r.Context(), id, compose); err != nil {
 		status = "error"
-		s.log.Error("install failed", "app", id, "err", err, "out", out)
+		s.log.Error("install failed", "app", id, "err", err)
 	}
 	if err := s.st.SaveApp(&store.App{
 		ID: id, Name: spec.Name, Summary: spec.Description, Version: spec.Version(),
@@ -369,31 +378,9 @@ func (s *Server) deleteApp(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	purge := r.URL.Query().Get("purge") == "1"
 	appDir := filepath.Join(s.cfg.AppsDir, id)
-	composeFile := filepath.Join(appDir, "compose.yaml")
-	if _, err := os.Stat(composeFile); err == nil {
-		args := []string{"compose", "-f", composeFile, "-p", "yuntun-" + id, "down"}
-		if purge {
-			args = append(args, "-v")
-		}
-		if out, err := run(r.Context(), s.cfg.AppsDir, "docker", args...); err != nil {
-			s.log.Warn("compose down", "app", id, "err", err, "out", out)
-		}
+	if err := s.exec.Remove(r.Context(), id, purge); err != nil {
+		s.log.Warn("app remove", "app", id, "err", err)
 	}
-	// Containers are labelled at render time; remove any the compose project no
-	// longer tracks.
-	out, err := run(r.Context(), s.cfg.AppsDir, "docker", "ps", "-aq", "--filter", "label=yuntun.app="+id)
-	if err != nil {
-		s.log.Warn("label lookup", "app", id, "err", err, "out", out)
-	} else if ids := strings.Fields(out); len(ids) > 0 {
-		rm := append([]string{"rm", "-f"}, ids...)
-		if purge {
-			rm = append(rm, "-v")
-		}
-		if out, err := run(r.Context(), s.cfg.AppsDir, "docker", rm...); err != nil {
-			s.log.Warn("label remove", "app", id, "err", err, "out", out)
-		}
-	}
-	_ = os.Remove(filepath.Join(appDir, "compose.yaml"))
 	if purge {
 		_ = os.RemoveAll(filepath.Join(s.cfg.DataDir, "appdata", id))
 		_ = os.RemoveAll(appDir)
@@ -760,19 +747,6 @@ func (s *Server) allocPort(preferred int) (int, error) {
 		}
 	}
 	return 0, errors.New("no free app port")
-}
-
-func composeUp(ctx context.Context, dir string) (string, error) {
-	return run(ctx, dir, "docker", "compose", "up", "-d", "--build")
-}
-
-func run(ctx context.Context, dir, bin string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	return string(out), err
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) error {

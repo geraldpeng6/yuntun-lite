@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/geraldpeng6/yuntun-lite/internal/config"
+	"github.com/geraldpeng6/yuntun-lite/internal/executor"
 	"github.com/geraldpeng6/yuntun-lite/internal/proxy"
 	"github.com/geraldpeng6/yuntun-lite/internal/store"
 )
@@ -26,7 +27,7 @@ func testServer(t *testing.T) *Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	return &Server{cfg: &config.Config{}, st: st}
+	return &Server{cfg: &config.Config{}, st: st, exec: executor.NewDocker(t.TempDir())}
 }
 
 func csrfStatus(t *testing.T, s *Server, method, target string, headers map[string]string) int {

@@ -91,7 +91,7 @@ Catalog merged with install state. `fields`/`perms` come from the manifest.
   "installed":true,"status":"running","port":9410}]}
 ```
 
-`status` is `running` or `error` and only present when `installed`.
+`status` is `running` or `error` and only present when `installed`. Reads refresh it from the executor and keep the stored value when the executor cannot answer.
 
 ### `GET /api/apps/:id`
 
@@ -101,7 +101,7 @@ One catalog entry, same fields plus `"app"` (the stored record) when installed. 
 
 Body `{"fields":{"POSTGRES_PASSWORD":"…"},"permissions":["net.egress"]}` (legacy `perms` is accepted). Unknown body keys are rejected.
 
-Hub allocates a loopback port (`web.port`, else first free ≥ 9100) and the app's proxy port, renders `apps/<id>/compose.yaml`, runs `docker compose -p yuntun-<id> up -d --build`, records the app.
+Hub allocates a loopback port (`web.port`, else first free ≥ 9100) and the app's proxy port, renders the compose project, and hands it to the configured executor (`YUNTUN_EXECUTOR`): `docker compose -p yuntun-<id> up -d --build` writes `apps/<id>/compose.yaml` and starts it; CasaOS posts the YAML to ReCasaOS AppManagement and polls until the app is running. The app is recorded after the executor answers.
 
 ```json
 {"ok":true,"status":"running","port":9410,"url":"https://box.ts.net:9451/immich/"}
@@ -117,7 +117,7 @@ Re-install of an installed id re-renders and re-ups it with the new values.
 
 ### `DELETE /api/apps/:id?purge=1`
 
-`docker compose down` plus a label sweep (`yuntun.app=<id>`) for stray containers, drops the row, removes `compose.yaml`. With `purge=1` also `-v` and deletes the app data dir. `200 {"ok":true}`; `404` when not installed.
+Removes the app through the configured executor: Docker runs `docker compose down` plus a label sweep (`yuntun.app=<id>`) for stray containers; CasaOS deletes the compose app. Drops the row and removes `compose.yaml`. With `purge=1` Docker also passes `-v`, CasaOS deletes the config folder and AppData, and the hub deletes its app data dir. `200 {"ok":true}`; `404` when not installed.
 
 ### `POST /api/apps/:id/ticket`
 

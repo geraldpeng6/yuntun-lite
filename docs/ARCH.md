@@ -14,7 +14,7 @@ The launcher calls `POST /api/apps/:id/ticket`, then frames the returned `https:
 
 ## Processes
 
-- **hub** — HTTP only. Serves the built SPA, the JSON API, one app proxy listener per installed app and the event stream. Owns the pairing code, sessions, tickets, catalog parsing and compose writes.
+- **hub** — HTTP only. Serves the built SPA, the JSON API, one app proxy listener per installed app and the event stream. Owns the pairing code, sessions, tickets, catalog parsing and the executor choice; installs go through Docker or ReCasaOS.
 - **agent** — separate binary sharing the same SQLite file. Polls threads in `running`, runs one provider turn each, appends events. Ships later as its own container; today it runs beside the hub on the host. `echo` is the default provider; the `codex` adapter is opt-in.
 
 Both open the database with `journal_mode(WAL)`, `busy_timeout(5000)` and a single connection, which keeps writer contention survivable without a service.
@@ -28,6 +28,7 @@ Both open the database with `journal_mode(WAL)`, `busy_timeout(5000)` and a sing
 | `internal/auth` | pairing code, `yuntun_sid` sessions, hashed one-time tickets, `tk_<id>` HMAC |
 | `internal/catalog` | canonical app manifests, validation, multi-service compose render |
 | `internal/proxy` | one loopback listener per app, ticket/cookie gate, CORS, header rewriting |
+| `internal/executor` | install backend: Docker compose, or ReCasaOS AppManagement over its loopback API |
 | `internal/agent` | provider interface, echo/codex adapters, event hub, runner |
 | `internal/httpapi` | routing only |
 

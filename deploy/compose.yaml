@@ -22,14 +22,20 @@ services:
       YUNTUN_PROXY_BASE: "9450"
       YUNTUN_PUBLIC_BASE: ${YUNTUN_PUBLIC_BASE:-http://127.0.0.1:8096}
       YUNTUN_AGENT_PROVIDER: ${YUNTUN_AGENT_PROVIDER:-echo}
+      YUNTUN_EXECUTOR: ${YUNTUN_EXECUTOR:-auto}
       YUNTUN_DATA_DIR: /srv/yuntun-lite/data
       YUNTUN_APPS_DIR: /srv/yuntun-lite/apps
       YUNTUN_CATALOG_DIR: /app/catalog/apps
       YUNTUN_WEB_DIR: /app/web/dist
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      # Present only when ReCasaOS runs on the host; auto ignores a missing dir.
+      - /var/run/casaos:/var/run/casaos:ro
       - /srv/yuntun-lite:/srv/yuntun-lite
       - /srv/yuntun-lite/data/codex:/home/app/.codex
+    # ReCasaOS writes /var/run/casaos/internal.secret mode 0600 root, so the
+    # hub must run as root to read it. Docker needs that anyway via the socket.
+    user: "0:0"
     group_add:
       - "${DOCKER_GID:-999}"
     read_only: true

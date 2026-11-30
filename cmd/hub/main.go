@@ -16,6 +16,7 @@ import (
 	"github.com/geraldpeng6/yuntun-lite/internal/agent"
 	"github.com/geraldpeng6/yuntun-lite/internal/auth"
 	"github.com/geraldpeng6/yuntun-lite/internal/config"
+	"github.com/geraldpeng6/yuntun-lite/internal/executor"
 	"github.com/geraldpeng6/yuntun-lite/internal/httpapi"
 	"github.com/geraldpeng6/yuntun-lite/internal/proxy"
 	"github.com/geraldpeng6/yuntun-lite/internal/store"
@@ -102,11 +103,15 @@ func run() error {
 	}
 	mgr.Start()
 	defer mgr.Close()
+	exec, err := executor.Build(cfg, log)
+	if err != nil {
+		return err
+	}
 	log.Info("agent ready", "provider", provider.Name())
 
 	srv := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           httpapi.New(cfg, st, mgr, pm, log),
+		Handler:           httpapi.New(cfg, st, mgr, pm, exec, log),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		// WebSockets and agent streams outlive any fixed write deadline.
