@@ -258,3 +258,20 @@ func TestEffectiveFieldsRoundTrip(t *testing.T) {
 		t.Fatalf("fields_json not written: %q", raw)
 	}
 }
+
+func TestSetAppStatus(t *testing.T) {
+	st := open(t)
+	if err := st.SaveApp(&App{ID: "demo", Name: "Demo", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetAppStatus("demo", "error"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetApp("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "error" {
+		t.Fatalf("status = %q", got.Status)
+	}
+}

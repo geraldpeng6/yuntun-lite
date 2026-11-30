@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,9 +10,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/geraldpeng6/yuntun-lite/internal/config"
@@ -295,5 +298,119 @@ func TestTicketRestartsDeadListener(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusFound {
 		t.Fatalf("burned ticket = %d, want 302", resp.StatusCode)
+	}
+}
+
+type fakeExecutor struct {
+	mu        sync.Mutex
+	installed []string
+	removed   []bool
+	status    string
+}
+
+func (f *fakeExecutor) Name() string { return "fake" }
+
+func (f *fakeExecutor) Install(_ context.Context, id, compose string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.installed = append(f.installed, compose)
+	return nil
+}
+
+func (f *fakeExecutor) Remove(_ context.Context, id string, purge bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.removed = append(f.removed, purge)
+	return nil
+}
+
+func (f *fakeExecutor) Status(context.Context, string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.status, nil
+}
+
+const testManifest = `id: demo
+name: Demo
+description: Demo app.
+category: dev
+web: {service: web, port: 8000, path: /}
+health: {service: web, path: /health}
+compose:
+  services:
+    web: {image: example/demo:1, networks: [app]}
+  networks: {app: {}}
+`
+
+func TestInstallDeleteUseExecutor(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "catalog", "apps", "demo"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "catalog", "apps", "demo", "app.yaml"), []byte(testManifest), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	s := testServer(t)
+	s.cfg.CatalogDir = filepath.Join(dir, "catalog", "apps")
+	s.cfg.AppsDir = filepath.Join(dir, "apps")
+	s.cfg.DataDir = filepath.Join(dir, "data")
+	fake := &fakeExecutor{status: "running"}
+	s.exec = fake
+	s.pm = proxy.NewManager(s.st, freeProxyBase(t), 8096, "", nil)
+	t.Cleanup(s.pm.Close)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/apps/demo/install", strings.NewReader(`{}`))
+	req.SetPathValue("id", "demo")
+	rec := httptest.NewRecorder()
+	s.installApp(rec, req, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("install = %d: %s", rec.Code, rec.Body)
+	}
+	fake.mu.Lock()
+	if len(fake.installed) != 1 || !strings.Contains(fake.installed[0], "name: yuntun-demo") {
+		t.Fatalf("installed = %q", fake.installed)
+	}
+	fake.mu.Unlock()
+	app, err := s.st.GetApp("demo")
+	if err != nil || app.Status != "running" {
+		t.Fatalf("app = %+v, %v", app, err)
+	}
+
+	// Reads take the executor's status and persist a change.
+	fake.mu.Lock()
+	fake.status = "error"
+	fake.mu.Unlock()
+	req = httptest.NewRequest(http.MethodGet, "/api/apps/demo", nil)
+	req.SetPathValue("id", "demo")
+	rec = httptest.NewRecorder()
+	s.getApp(rec, req, "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"error"`) {
+		t.Fatalf("get = %d: %s", rec.Code, rec.Body)
+	}
+	if app, _ = s.st.GetApp("demo"); app.Status != "error" {
+		t.Fatalf("stored status = %q", app.Status)
+	}
+	fake.mu.Lock()
+	fake.status = "running"
+	fake.mu.Unlock()
+	s.listApps(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/apps", nil), "")
+	if app, _ = s.st.GetApp("demo"); app.Status != "running" {
+		t.Fatalf("status did not recover: %q", app.Status)
+	}
+
+	req = httptest.NewRequest(http.MethodDelete, "/api/apps/demo?purge=1", nil)
+	req.SetPathValue("id", "demo")
+	rec = httptest.NewRecorder()
+	s.deleteApp(rec, req, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete = %d: %s", rec.Code, rec.Body)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.removed) != 1 || !fake.removed[0] {
+		t.Fatalf("removed = %v", fake.removed)
+	}
+	if _, err := s.st.GetApp("demo"); err == nil {
+		t.Fatal("row survived delete")
 	}
 }

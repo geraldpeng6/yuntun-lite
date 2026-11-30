@@ -266,7 +266,7 @@ ON CONFLICT(id) DO UPDATE SET name = excluded.name, summary = excluded.summary, 
 
 // SetAppStatus updates just the status of an app.
 func (s *Store) SetAppStatus(id, status string) error {
-	_, err := s.db.Exec(`UPDATE apps SET status = ? WHERE id = ?`, id, status)
+	_, err := s.db.Exec(`UPDATE apps SET status = ? WHERE id = ?`, status, id)
 	return err
 }
 
