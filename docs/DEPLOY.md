@@ -19,7 +19,7 @@ The Docker path is the one described below. The CasaOS path needs ReCasaOS insta
 
 - The compose file mounts `/var/run/casaos` read-only and runs the hub as root, because ReCasaOS writes `internal.secret` mode `0600 root`.
 - Set `YUNTUN_EXECUTOR=casaos` in `deploy/.env` (or leave `auto` to detect the files), then `docker compose -f deploy/compose.yaml up -d`.
-- CasaOS writes the app's compose file under `/var/lib/casaos/apps/yuntun-<id>` and its data under `/AppData/yuntun-<id>`; `/srv/yuntun-lite/apps/<id>` is not populated. Deletes go through CasaOS, and `purge` removes its config folder and AppData.
+- CasaOS writes the app's compose file under `/var/lib/casaos/apps/yuntun-<id>`; `/srv/yuntun-lite/apps/<id>` is not populated. The hub's `{{data}}` volumes stay under `/srv/yuntun-lite/data/appdata/<id>`. Deletes go through CasaOS, and `purge` also removes the config folder and the hub data dir.
 - The API is loopback-only: run CasaOS and the hub on the same host. A remote CasaOS needs a loopback-reachable tunnel and the `YUNTUN_CASAOS_URL_FILE` / `YUNTUN_CASAOS_SECRET_FILE` overrides.
 
 ## Install

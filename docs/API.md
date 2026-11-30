@@ -117,7 +117,7 @@ Re-install of an installed id re-renders and re-ups it with the new values.
 
 ### `DELETE /api/apps/:id?purge=1`
 
-Removes the app through the configured executor: Docker runs `docker compose down` plus a label sweep (`yuntun.app=<id>`) for stray containers; CasaOS deletes the compose app. Drops the row and removes `compose.yaml`. With `purge=1` Docker also passes `-v`, CasaOS deletes the config folder and AppData, and the hub deletes its app data dir. `200 {"ok":true}`; `404` when not installed.
+Removes the app through the configured executor: Docker runs `docker compose down` plus a label sweep (`yuntun.app=<id>`) for stray containers; CasaOS deletes the compose app. Drops the row and removes `compose.yaml`. With `purge=1` Docker also passes `-v`, CasaOS deletes the config folder, and the hub deletes its app data dir. `200 {"ok":true}`; `404` when not installed.
 
 ### `POST /api/apps/:id/ticket`
 
