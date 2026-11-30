@@ -3,7 +3,16 @@ export function humanizePerm(name: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-export function relativeTime(ms: number): string {
+// The hub stores seconds; values in milliseconds go through unchanged.
+// Anything below 1e12 is a seconds stamp (~2001 onward).
+const MS_THRESHOLD = 1e12;
+
+export function toMillis(value: number): number {
+  return value < MS_THRESHOLD ? value * 1000 : value;
+}
+
+export function relativeTime(value: number): string {
+  const ms = toMillis(value);
   const delta = Date.now() - ms;
   if (delta < 60_000) return "just now";
   if (delta < 3_600_000) return `${Math.floor(delta / 60_000)}m ago`;

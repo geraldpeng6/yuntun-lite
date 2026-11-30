@@ -13,6 +13,7 @@ import { ToastHost } from "./components/Toast";
 import { Skeleton } from "./components/Feedback";
 import { formatError } from "./text";
 import { useKeyboardViewport } from "./useKeyboardViewport";
+import { shouldAnnounceUnauthorized } from "./unauthorized";
 
 export default function App() {
   const hash = useRouteHash();
@@ -22,6 +23,10 @@ export default function App() {
   const toasts = useToasts();
   const resumedApp = useRef(false);
   const pairedRef = useRef(false);
+  const bootedAt = useRef(Date.now());
+  const routeName = route.name;
+  const routeNameRef = useRef(routeName);
+  routeNameRef.current = routeName;
   useKeyboardViewport();
 
   const refresh = useCallback(async () => {
@@ -48,8 +53,11 @@ export default function App() {
 
   useEffect(() => {
     const onUnauthorized = () => {
+      const paired = pairedRef.current;
       setStatus((current) => (current ? { ...current, paired: false } : { paired: false, version: "", hostname: "" }));
-      if (pairedRef.current) toast("This device is no longer paired.", "error");
+      if (shouldAnnounceUnauthorized({ paired, routeName: routeNameRef.current, bootedAt: bootedAt.current })) {
+        toast("This device is no longer paired.", "error");
+      }
     };
     window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
     return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);

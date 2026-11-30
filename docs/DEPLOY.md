@@ -93,7 +93,20 @@ Re-running the installer rebuilds the image, refreshes the serve mappings and le
 | `echo` | answer with the prompt, no model |
 | `codex` | run the `codex` CLI (opt-in, see below) |
 
-The default endpoint is a local ollama on host loopback, which keeps prompts on the box. Install ollama, pull the model and make sure it starts on boot:
+The endpoint is any OpenAI-compatible `/v1` server on the hub's loopback. Two quickstart setups:
+
+**Magpie gateway (fast, shared).** When a [Magpie](https://github.com/npchy/magpie) gateway already serves the box on `127.0.0.1:3425`, point the hub at a routing group and give it a caller key with `lan` access:
+
+```sh
+cat >> deploy/.env <<'EOF'
+YUNTUN_MODEL_BASE_URL=http://127.0.0.1:3425/v1
+YUNTUN_MODEL_NAME=group/main
+YUNTUN_MODEL_API_KEY=<magpie caller key>
+EOF
+docker compose -f deploy/compose.yaml up -d --force-recreate hub
+```
+
+**Local ollama (self-contained).** Install ollama, pull the model and make sure it starts on boot:
 
 ```sh
 curl -fsSL https://ollama.com/install.sh | sh
@@ -101,13 +114,15 @@ ollama pull qwen3.5:4b
 systemctl --user enable --now ollama
 ```
 
-On a headless box also run `loginctl enable-linger "$USER"` so the user unit survives logout. Check it answers, bypassing any proxy environment:
+On a headless box also run `loginctl enable-linger "$USER"` so the user unit survives logout.
+
+`deploy/compose.yaml` defaults `YUNTUN_MODEL_BASE_URL` to `http://127.0.0.1:11434/v1` and `YUNTUN_MODEL_NAME` to `qwen3.5:4b`. Keep `YUNTUN_AGENT_PROVIDER=openai` for either setup; `YUNTUN_MODEL_API_KEY` is required by gateways and ignored by ollama. The hub uses host networking, so loopback reaches host services; check the endpoint from inside the container, bypassing any proxy environment:
 
 ```sh
-curl --noproxy '*' http://127.0.0.1:11434/v1/models
+docker exec yuntun-lite-hub sh -lc 'curl --noproxy "*" -H "Authorization: Bearer $YUNTUN_MODEL_API_KEY" "$YUNTUN_MODEL_BASE_URL/models"'
 ```
 
-`deploy/compose.yaml` defaults `YUNTUN_MODEL_BASE_URL` to `http://127.0.0.1:11434/v1` and `YUNTUN_MODEL_NAME` to `qwen3.5:4b`; override both in `deploy/.env` for another model, and set `YUNTUN_MODEL_API_KEY` for a hosted endpoint. The hub uses host networking, so loopback reaches the host's ollama. A turn that cannot reach the endpoint reports the provider error in chat.
+A turn that cannot reach the endpoint reports the provider error in chat, and a first token from a small local model can take over a minute; a gateway answers in well under a second.
 
 ## Codex (opt-in)
 
