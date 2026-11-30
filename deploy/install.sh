@@ -84,6 +84,7 @@ ensure_pairing_code() {
 
 set_env YUNTUN_COOKIE_SECURE 1
 set_env YUNTUN_AGENT_PROVIDER "${YUNTUN_AGENT_PROVIDER:-echo}"
+set_env YUNTUN_EXECUTOR auto
 set_env YUNTUN_PUBLIC_BASE "$PUBLIC_BASE"
 set_env DOCKER_GID "$DOCKER_GID"
 
