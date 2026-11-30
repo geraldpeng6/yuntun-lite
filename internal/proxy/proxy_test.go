@@ -438,6 +438,9 @@ func TestCORS(t *testing.T) {
 	if got := allowed.Header.Get("Access-Control-Allow-Origin"); got != hub {
 		t.Fatalf("allow-origin %q", got)
 	}
+	if got := allowed.Header.Values("Access-Control-Allow-Origin"); len(got) != 1 {
+		t.Fatalf("allow-origin repeated: %q", got)
+	}
 	if got := allowed.Header.Get("Access-Control-Allow-Credentials"); got != "true" {
 		t.Fatalf("allow-credentials %q", got)
 	}

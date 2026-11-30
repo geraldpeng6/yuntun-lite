@@ -42,6 +42,14 @@ describe("eventsReducer", () => {
     expect(replay.events).toHaveLength(2);
   });
 
+  it("treats a thread's first global seq as the baseline, not a hole", () => {
+    const state = eventsReducer({ ...emptyEvents }, { type: "ingest", event: text(163, "ping", "user") });
+    expect(state.events).toHaveLength(1);
+    expect(state.lastSeq).toBe(163);
+    expect(state.gap).toBe(false);
+    expect(state.running).toBe(true);
+  });
+
   it("holds an out-of-order frame and fills the gap after resume", () => {
     let state = eventsReducer(emptyEvents, { type: "ingest", event: text(1, "a") });
     state = eventsReducer(state, { type: "ingest", event: text(2, "b") });

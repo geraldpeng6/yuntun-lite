@@ -50,6 +50,12 @@ export function eventsReducer(state: EventState, action: EventAction): EventStat
         const running = event.type === "text" && event.data.role === "user" ? true : state.running;
         return { ...state, events: bySeq([...state.events, event]), running };
       }
+      // Sequence numbers are global, so a thread's first event rarely starts
+      // at 1: with no local events the first frame is the baseline, not a hole.
+      if (!state.events.length) {
+        const running = event.type === "text" && event.data.role === "user" ? true : state.running;
+        return { events: [event], lastSeq: event.seq, gap: false, running };
+      }
       if (event.seq > state.lastSeq + 1) {
         // A hole: hold the out-of-order frame until the stream is resumed from lastSeq.
         return state.gap ? state : { ...state, gap: true };

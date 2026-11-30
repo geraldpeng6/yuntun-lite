@@ -285,7 +285,10 @@ func (p *appProxy) unauthorized(w http.ResponseWriter, r *http.Request) {
 // modifyResponse keeps cookies, redirects and framing usable behind the proxy.
 func (p *appProxy) modifyResponse(resp *http.Response) error {
 	resp.Header.Del("X-Frame-Options")
-	setCORS(resp.Header, resp.Request, p.m)
+	// The handler already set these on the response writer; copying the
+	// upstream's values would append a second, identical header.
+	resp.Header.Del("Access-Control-Allow-Origin")
+	resp.Header.Del("Access-Control-Allow-Credentials")
 	ancestor := "frame-ancestors *"
 	if origin := p.m.launcherOrigin(resp.Request); origin != "" {
 		ancestor = "frame-ancestors " + origin
