@@ -2078,6 +2078,73 @@ fieldset {
   }
 }
 
+/* Kubai icons: subtle life, off for reduced motion. */
+.icon {
+  flex: none;
+  transform-origin: 50% 50%;
+}
+
+.anim-spin {
+  animation: spin 0.9s linear infinite;
+}
+
+.anim-bob {
+  animation: icon-bob 2.4s ease-in-out infinite;
+}
+
+.anim-shake {
+  animation: icon-shake 5s ease-in-out infinite;
+}
+
+.anim-send {
+  animation: icon-send 3.2s ease-in-out infinite;
+}
+
+@keyframes icon-bob {
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes icon-shake {
+  92%,
+  100% {
+    transform: rotate(0);
+  }
+  94% {
+    transform: rotate(-8deg);
+  }
+  96% {
+    transform: rotate(8deg);
+  }
+  98% {
+    transform: rotate(-4deg);
+  }
+}
+
+@keyframes icon-send {
+  0%,
+  70%,
+  100% {
+    transform: translate(0, 0);
+  }
+  78% {
+    transform: translate(2px, -2px);
+  }
+  86% {
+    transform: translate(0, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-spin,
+  .anim-bob,
+  .anim-shake,
+  .anim-send {
+    animation: none;
+  }
+}
+
 @keyframes blink {
   50% {
     opacity: 0;

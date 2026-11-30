@@ -100,7 +100,7 @@ export function AppFrame({ id }: { id: string }) {
           <span className={phase === "down" ? "dot danger" : phase === "ready" ? "dot live" : "dot idle"} aria-hidden />
         </div>
         <button className="icon-btn" aria-label="Reload app" onClick={() => void load()}>
-          <ReloadIcon />
+          <ReloadIcon loading={phase === "loading"} />
         </button>
         {src && (
           <a className="icon-btn" href={src} target="_blank" rel="noreferrer" aria-label="Open in a new tab">

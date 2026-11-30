@@ -43,7 +43,7 @@ export function Chat({ threadId }: { threadId?: string }) {
   const loadThreads = useCallback(async () => {
     try {
       const result = await api.threads();
-      setThreads(result.threads);
+      setThreads(result.threads ?? []);
     } catch (err) {
       toast(formatError(err), "error");
     } finally {
@@ -319,7 +319,7 @@ export function Chat({ threadId }: { threadId?: string }) {
                 </span>
               </div>
               <button className="icon-btn" aria-label="Refresh thread" onClick={() => setGeneration((value) => value + 1)}>
-                <ReloadIcon size={19} />
+                <ReloadIcon size={19} loading={state.running} />
               </button>
               {state.running && (
                 <button className="btn small stop-btn" onClick={() => void stop()}>

@@ -18,6 +18,7 @@ export function Store() {
   const [category, setCategory] = useState("All");
   const [selected, setSelected] = useState<string | null>(null);
   const loaded = useRef(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setPhase((current) => (current === "ready" ? current : "loading"));
@@ -34,6 +35,15 @@ export function Store() {
       if (silent) toast(message, "error");
     }
   }, []);
+
+  const refresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await load();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [load]);
 
   useEffect(() => {
     void load();
@@ -68,8 +78,8 @@ export function Store() {
         title="Store"
         subtitle={installed ? `${installed} installed · ${running} running` : "Apps for your box"}
         actions={
-          <button className="icon-btn" aria-label="Refresh apps" onClick={() => void load()} disabled={phase === "loading"}>
-            <ReloadIcon />
+          <button className="icon-btn" aria-label="Refresh apps" onClick={() => void refresh()} disabled={refreshing}>
+            <ReloadIcon loading={refreshing} />
           </button>
         }
       />
