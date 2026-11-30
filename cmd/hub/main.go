@@ -63,14 +63,16 @@ func run() error {
 		return sid, err == nil
 	})
 	defer pm.Close()
+	// Listeners do not survive a restart: rebind every installed app so its
+	// established URL works again, whether or not the container is up yet.
 	if apps, err := st.ListApps(); err != nil {
 		log.Warn("app proxy restore", "err", err)
 	} else {
 		for _, a := range apps {
-			if a.Status != "running" || a.Port <= 0 {
+			if a.Port <= 0 {
 				continue
 			}
-			port, err := pm.Ensure(a.ID, a.Port)
+			port, err := pm.EnsureOn(a.ID, a.Port, a.ProxyPort)
 			if err != nil {
 				log.Warn("app proxy", "app", a.ID, "err", err)
 				continue

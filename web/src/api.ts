@@ -149,7 +149,7 @@ export const api = {
   threads: () => call<{ threads: Thread[] }>("GET", "/api/chat/threads"),
   newThread: (title: string) => call<Thread>("POST", "/api/chat/threads", { title }),
   thread: (id: string) =>
-    call<{ thread: Thread; events: ChatEvent[] }>("GET", `/api/chat/threads/${enc(id)}`),
+    call<{ thread: Thread; events: ChatEvent[] | null }>("GET", `/api/chat/threads/${enc(id)}`),
   send: (id: string, text: string) =>
     call<ChatEvent>("POST", `/api/chat/threads/${enc(id)}/messages`, { text }),
   cancel: (id: string) => call<{ ok: boolean }>("POST", `/api/chat/threads/${enc(id)}/cancel`),

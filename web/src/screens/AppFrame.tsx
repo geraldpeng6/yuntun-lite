@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { EmptyState, Skeleton } from "../components/Feedback";
 import { BackIcon, ExternalIcon, ReloadIcon, StoreIcon, WarningIcon } from "../icons";
+import { probeTicket } from "../probe";
 import { navigate } from "../router";
 import { formatError } from "../text";
 
@@ -35,13 +36,18 @@ export function AppFrame({ id }: { id: string }) {
         setPhase("down");
         return;
       }
-      // The proxy turns the ticket into a cookie and redirects to the clean
-      // URL, so the frame can load the ticket URL directly. onLoad (with the
-      // timeout below) reports readiness instead of a separate probe that
-      // would burn the ticket first.
+      // The ticket URL is probed first: the proxy burns the ticket into a
+      // cookie and redirects, so a 2xx means the app is reachable. Framing a
+      // refused port would only show the browser's error page.
       const { url } = await api.ticket(id);
+      const probe = await probeTicket(url);
       if (run !== token.current) return;
-      setSrc(url);
+      if (!probe.ok) {
+        setDetail(probe.detail);
+        setPhase("down");
+        return;
+      }
+      setSrc(probe.url);
       setPhase("ready");
     } catch (err) {
       if (run !== token.current) return;
@@ -153,7 +159,7 @@ export function AppFrame({ id }: { id: string }) {
               </div>
             )}
             <iframe
-              key={src}
+              key={`${src}#${token.current}`}
               className="frame"
               src={src}
               title={name}

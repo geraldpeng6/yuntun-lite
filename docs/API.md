@@ -121,17 +121,18 @@ Re-install of an installed id re-renders and re-ups it with the new values.
 
 ### `POST /api/apps/:id/ticket`
 
-Allocates the proxy listener if this app has none, then mints a single-use ticket.
+Starts the app's proxy listener when it is missing (a hub restart drops every listener) on the port the app already had, then mints a single-use ticket. `502` when the listener cannot bind.
 
 ```json
 {"url":"https://box.ts.net:9451/open-webui/?ticket=9f1c…"}
 ```
 
 Send the browser to `url`; the proxy burns the ticket, sets `tk_<id>` and redirects to the clean URL. The launcher uses this instead of framing a bare app URL, so the ticket appears once and the app's own cookies stay on its own port. `404` when not installed.
+The launcher probes that URL (cookie included) before framing it: a network error or non-2xx shows the down state with a retry instead of a browser error page, and the frame's `src` is only set once a 2xx armed the cookie.
 
 ### App proxy ports (`127.0.0.1:9451-9499`)
 
-Each installed app gets its own loopback listener, so it has its own origin and its own cookie jar. The listener reverse-proxies to the app's `127.0.0.1:<port>`; `Host` becomes the upstream host. Response rewriting: `X-Frame-Options` dropped, `Content-Security-Policy: frame-ancestors <hub origin>` replacing any upstream `frame-ancestors` (or set alone), `Set-Cookie` retargeted to the browser origin with `Domain` dropped and `Secure` cleared on plain HTTP, loopback `Location` rewritten to the public host, other 3xx kept as-is.
+Each installed app gets its own loopback listener, so it has its own origin and its own cookie jar. Listeners do not survive a restart: the hub rebinds every installed app's saved port at startup (status notwithstanding, since the upstream may come up later) and again on any ticket or `/app/:id` request whose listener is gone. The listener reverse-proxies to the app's `127.0.0.1:<port>`; `Host` becomes the upstream host. Response rewriting: `X-Frame-Options` dropped, `Content-Security-Policy: frame-ancestors <hub origin>` replacing any upstream `frame-ancestors` (or set alone), `Set-Cookie` retargeted to the browser origin with `Domain` dropped and `Secure` cleared on plain HTTP, loopback `Location` rewritten to the public host, other 3xx kept as-is.
 
 Unauthenticated request without a cookie or session → `302` to `YUNTUN_PUBLIC_BASE`+`/?app=<id>` (or `401` when no base is known). A burnt or foreign ticket without a cookie → the same bounce. Installed app whose container is down → `502 app unreachable`.
 
@@ -157,7 +158,7 @@ Body `{"title":"New chat"}` (`title` optional). `201` with the thread object.
 {"thread":{…},"events":[{"seq":1,"type":"text","at":1732…,"data":{"role":"user","text":"hi"}}]}
 ```
 
-Events are oldest first, capped at 1000. `404` for unknown ids.
+Events are oldest first, capped at 1000; a fresh thread answers `[]`, never `null`. `404` for unknown ids.
 
 ### `POST /api/chat/threads/:id/messages`
 

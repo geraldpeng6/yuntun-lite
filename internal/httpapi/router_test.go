@@ -1,15 +1,21 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/geraldpeng6/yuntun-lite/internal/config"
+	"github.com/geraldpeng6/yuntun-lite/internal/proxy"
 	"github.com/geraldpeng6/yuntun-lite/internal/store"
 )
 
@@ -203,4 +209,90 @@ func TestAllocPortSkipsDBUsedPort(t *testing.T) {
 		t.Fatalf("allocPort returned unbindable %d: %v", got, err)
 	}
 	l.Close()
+}
+
+// freeProxyBase returns a base port whose whole slot range lies below 65535.
+func freeProxyBase(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	if base+proxy.SlotCount > 65535 {
+		t.Skip("ephemeral base too high for the proxy slot range")
+	}
+	return base
+}
+
+// A hub restart drops every listener. A ticket for a row that outlived the
+// restart must rebuild the listener on the app's established port.
+func TestTicketRestartsDeadListener(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "alive")
+	}))
+	t.Cleanup(upstream.Close)
+	u, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := testServer(t)
+	s.log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	base := freeProxyBase(t)
+	before := proxy.NewManager(s.st, base, 8096, "", nil)
+	port, err := before.Ensure("demo", up)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.st.SaveApp(&store.App{ID: "demo", Name: "Demo", Port: up, ProxyPort: port}); err != nil {
+		t.Fatal(err)
+	}
+	// The restart: a fresh manager knows nothing about the saved listener.
+	before.Close()
+	s.pm = proxy.NewManager(s.st, base, 8096, "", nil)
+	t.Cleanup(s.pm.Close)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/apps/demo/ticket", nil)
+	req.Host = "127.0.0.1"
+	req.SetPathValue("id", "demo")
+	rec := httptest.NewRecorder()
+	s.appTicket(rec, req, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ticket = %d: %s", rec.Code, rec.Body)
+	}
+	var body struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	target, err := url.Parse(body.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.Port() != strconv.Itoa(port) {
+		t.Fatalf("ticket points at port %s, want restored %d", target.Port(), port)
+	}
+	if got, err := s.st.GetApp("demo"); err != nil || got.ProxyPort != port {
+		t.Fatalf("proxy port not persisted: %+v, %v", got, err)
+	}
+
+	// The rebuilt listener must answer: burning the ticket redirects.
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	resp, err := client.Get(body.URL)
+	if err != nil {
+		t.Fatalf("ticket url refused: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("burned ticket = %d, want 302", resp.StatusCode)
+	}
 }

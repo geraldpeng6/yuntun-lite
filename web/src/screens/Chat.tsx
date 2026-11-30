@@ -78,7 +78,7 @@ export function Chat({ threadId }: { threadId?: string }) {
         const result = await api.thread(threadId);
         if (dead) return;
         setTitle(result.thread.title);
-        dispatch({ type: "reset", events: result.events, running: result.thread.status === "running" });
+        dispatch({ type: "reset", events: result.events ?? [], running: result.thread.status === "running" });
         setReady(true);
       } catch (err) {
         if (dead) return;

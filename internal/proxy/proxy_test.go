@@ -365,6 +365,31 @@ func TestEnsureIsStableAndPortReused(t *testing.T) {
 	}
 }
 
+// A listener rebuilt after a hub restart must come back on the app's saved
+// port, not on the first free slot.
+func TestEnsureOnRestoresPreferredPort(t *testing.T) {
+	up := upstreamPort(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	base := freeBase(t)
+	m := NewManager(testStore(t), base, 8096, "", nil)
+	m.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	t.Cleanup(m.Close)
+	want := base + 5
+	port, err := m.EnsureOn("demo", up, want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if port != want {
+		t.Fatalf("EnsureOn(%d) = %d", want, port)
+	}
+	// A busy preferred port falls back into the scan instead of failing.
+	if _, err := m.EnsureOn("other", up, want); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := m.EnsureOn("other", up, base+1); err != nil || again != base+1 {
+		t.Fatalf("busy preferred port = %d %v", again, err)
+	}
+}
+
 func TestWebSocketUpgrade(t *testing.T) {
 	up := upstreamPort(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, nil)

@@ -83,6 +83,12 @@ func NewManager(st *store.Store, base, hubPort int, launcherOrigin string, sessi
 // Ensure starts the listener of an app once and points it at upstream. The
 // returned port is stable while the listener lives.
 func (m *Manager) Ensure(id string, upstream int) (int, error) {
+	return m.EnsureOn(id, upstream, 0)
+}
+
+// EnsureOn is Ensure with a preferred port, so a listener rebuilt after a hub
+// restart keeps the app's established URL. A busy preferred port is skipped.
+func (m *Manager) EnsureOn(id string, upstream, preferred int) (int, error) {
 	if id == "" {
 		return 0, errors.New("empty app id")
 	}
@@ -95,22 +101,37 @@ func (m *Manager) Ensure(id string, upstream int) (int, error) {
 		p.upstream.Store(int64(upstream))
 		return p.port, nil
 	}
+	if preferred > 0 {
+		if port, err := m.start(id, preferred, upstream); err == nil {
+			return port, nil
+		}
+	}
 	for port := m.Base + 1; port <= m.Base+SlotCount; port++ {
-		ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-		if err != nil {
+		if port == preferred {
 			continue
 		}
-		p := m.appProxy(id, port, upstream)
-		p.ln = ln
-		m.apps[id] = p
-		go func() {
-			if err := p.server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				m.Log.Error("proxy listener", "app", id, "port", port, "err", err)
-			}
-		}()
-		return port, nil
+		if port, err := m.start(id, port, upstream); err == nil {
+			return port, nil
+		}
 	}
 	return 0, fmt.Errorf("no free proxy port in %d-%d", m.Base+1, m.Base+SlotCount)
+}
+
+// start binds port, registers the proxy and serves it. The caller holds m.mu.
+func (m *Manager) start(id string, port, upstream int) (int, error) {
+	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		return 0, err
+	}
+	p := m.appProxy(id, port, upstream)
+	p.ln = ln
+	m.apps[id] = p
+	go func() {
+		if err := p.server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			m.Log.Error("proxy listener", "app", id, "port", port, "err", err)
+		}
+	}()
+	return port, nil
 }
 
 func (m *Manager) appProxy(id string, port, upstream int) *appProxy {

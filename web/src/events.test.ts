@@ -25,6 +25,14 @@ describe("eventsReducer", () => {
     expect(state.lastSeq).toBe(3);
   });
 
+  it("resets to empty when the snapshot has no events", () => {
+    const state = eventsReducer(
+      { events: [text(1, "a")], lastSeq: 1, gap: true, running: true },
+      { type: "reset", events: null, running: false },
+    );
+    expect(state).toEqual({ events: [], lastSeq: 0, gap: false, running: false });
+  });
+
   it("ingests the next frame and ignores replays", () => {
     const first = eventsReducer(emptyEvents, { type: "ingest", event: text(1, "a") });
     const second = eventsReducer(first, { type: "ingest", event: text(2, "b") });

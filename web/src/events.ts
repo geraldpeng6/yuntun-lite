@@ -8,7 +8,7 @@ export type EventState = {
 };
 
 export type EventAction =
-  | { type: "reset"; events: ChatEvent[]; running: boolean }
+  | { type: "reset"; events: ChatEvent[] | null | undefined; running: boolean }
   | { type: "ingest"; event: ChatEvent }
   | { type: "sent" }
   | { type: "running"; running: boolean }
@@ -16,10 +16,11 @@ export type EventAction =
 
 export const emptyEvents: EventState = { events: [], lastSeq: 0, gap: false, running: false };
 
-function bySeq(events: ChatEvent[]): ChatEvent[] {
-  const seen = new Set<number>();
+function bySeq(events: ChatEvent[] | null | undefined): ChatEvent[] {
+  const all = events ?? [];
   const ordered: ChatEvent[] = [];
-  for (const event of events) {
+  const seen = new Set<number>();
+  for (const event of all) {
     if (!seen.has(event.seq)) {
       seen.add(event.seq);
       ordered.push(event);

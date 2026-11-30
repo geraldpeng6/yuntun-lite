@@ -417,7 +417,8 @@ func (s *Server) appTicket(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	proxyPort, err := s.ensureProxy(a)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		s.log.Warn("app proxy", "app", id, "err", err)
+		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	tok, err := auth.IssueTicket(s.st, id)
@@ -455,18 +456,20 @@ func (s *Server) appRedirect(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, target, http.StatusFound)
 }
 
-// ensureProxy returns the app's proxy port, allocating and persisting one for
-// rows installed before proxy listeners existed.
+// ensureProxy returns the app's proxy port, starting the listener when it is
+// gone (a hub restart drops every listener) and keeping its established port.
 func (s *Server) ensureProxy(a *store.App) (int, error) {
-	if a.ProxyPort > 0 {
+	if a.Port <= 0 {
 		return a.ProxyPort, nil
 	}
-	port, err := s.pm.Ensure(a.ID, a.Port)
+	port, err := s.pm.EnsureOn(a.ID, a.Port, a.ProxyPort)
 	if err != nil {
 		return 0, err
 	}
-	if err := s.st.SetAppProxyPort(a.ID, port); err != nil {
-		return 0, err
+	if port != a.ProxyPort {
+		if err := s.st.SetAppProxyPort(a.ID, port); err != nil {
+			return 0, err
+		}
 	}
 	return port, nil
 }
@@ -540,6 +543,9 @@ func (s *Server) getThread(w http.ResponseWriter, r *http.Request, _ string) {
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if events == nil {
+		events = []store.Event{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"thread": t, "events": events})
 }
