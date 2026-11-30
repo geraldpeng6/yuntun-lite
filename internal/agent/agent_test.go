@@ -363,6 +363,17 @@ func TestBuildProvider(t *testing.T) {
 	if p, err := BuildProvider("codex"); err != nil || p.Name() != "codex" {
 		t.Fatalf("codex: %v %v", p, err)
 	}
+	t.Setenv("YUNTUN_MODEL_NAME", "m1")
+	if p, err := BuildProvider("openai"); err != nil || p.Name() != "openai" {
+		t.Fatalf("openai: %v %v", p, err)
+	}
+	if p, err := BuildProvider("ollama"); err != nil || p.Name() != "openai" {
+		t.Fatalf("ollama alias: %v %v", p, err)
+	}
+	t.Setenv("YUNTUN_MODEL_BASE_URL", "://bad")
+	if _, err := BuildProvider("openai"); err == nil {
+		t.Fatal("invalid base URL accepted")
+	}
 	if _, err := BuildProvider("nope"); err == nil {
 		t.Fatal("unknown provider accepted")
 	}

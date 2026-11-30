@@ -13,7 +13,7 @@ Orientation for coding agents. Human contributors: [CONTRIBUTING.md](CONTRIBUTIN
 | `internal/auth` | pairing code, `yuntun_sid` sessions, one-time tickets, `tk_<id>` HMAC |
 | `internal/catalog` | manifest types, strict validation, compose rendering |
 | `internal/proxy` | one loopback listener per app, ticket/cookie gate, header rewrite |
-| `internal/agent` | provider interface, `echo` and `codex` adapters, event sink |
+| `internal/agent` | provider interface, `openai` (ollama), `echo` and `codex` adapters, event sink |
 | `internal/httpapi` | routing and JSON shapes only |
 | `web/` | Vite + React + TS launcher PWA |
 | `catalog/apps/<id>/app.yaml` | reviewed manifests, read-only |
@@ -34,7 +34,7 @@ Break one of these and the product stops being what it says it is:
 
 **Deploy.** `deploy/compose.yaml` uses `network_mode: host` because the hub opens loopback listeners inside the container; a bridge port mapping would miss them. `deploy/install.sh` publishes `9443` and every proxy port through `tailscale serve` and writes `.env`. Do not hand-edit generated `apps/<id>/compose.yaml`.
 
-**Scope.** One admin, no roles. The hub runs the worker with `echo` by default; `codex` stays opt-in. `cmd/agent` (standalone worker) upgrades an empty provider name to `codex`, so keep that difference in mind when testing either binary. No multi-user promises without a plan update.
+**Scope.** One admin, no roles. The hub runs the worker against a local ollama model (`openai` provider) by default; `echo` and `codex` stay opt-in. `cmd/agent` (standalone worker) upgrades an empty provider name to `codex`, so keep that difference in mind when testing either binary. No multi-user promises without a plan update.
 
 ## Test commands
 

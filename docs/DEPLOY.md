@@ -82,9 +82,36 @@ cd /srv/yuntun-lite/src && git pull && deploy/install.sh
 
 Re-running the installer rebuilds the image, refreshes the serve mappings and leaves sessions, apps and `.env` untouched. Back up first: `/srv/yuntun-lite/data` holds SQLite, chat history and app volumes.
 
-## Codex
+## Model provider
 
-The default provider is `echo`, no model. For the real agent:
+`YUNTUN_AGENT_PROVIDER` picks how chat turns run:
+
+| value | behaviour |
+| --- | --- |
+| `openai` (default) | stream from an OpenAI-compatible `/chat/completions` endpoint |
+| `ollama` | alias of `openai` |
+| `echo` | answer with the prompt, no model |
+| `codex` | run the `codex` CLI (opt-in, see below) |
+
+The default endpoint is a local ollama on host loopback, which keeps prompts on the box. Install ollama, pull the model and make sure it starts on boot:
+
+```sh
+curl -fsSL https://ollama.com/install.sh | sh
+ollama pull qwen3.5:4b
+systemctl --user enable --now ollama
+```
+
+On a headless box also run `loginctl enable-linger "$USER"` so the user unit survives logout. Check it answers, bypassing any proxy environment:
+
+```sh
+curl --noproxy '*' http://127.0.0.1:11434/v1/models
+```
+
+`deploy/compose.yaml` defaults `YUNTUN_MODEL_BASE_URL` to `http://127.0.0.1:11434/v1` and `YUNTUN_MODEL_NAME` to `qwen3.5:4b`; override both in `deploy/.env` for another model, and set `YUNTUN_MODEL_API_KEY` for a hosted endpoint. The hub uses host networking, so loopback reaches the host's ollama. A turn that cannot reach the endpoint reports the provider error in chat.
+
+## Codex (opt-in)
+
+For Codex instead of a local model:
 
 1. `YUNTUN_AGENT_PROVIDER=codex` in `deploy/.env`
 2. log in once, as the container user, against the mounted home:

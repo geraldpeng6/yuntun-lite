@@ -2,7 +2,7 @@
 
 A home AI box you can actually audit: one admin, one host, a PWA launcher for reviewed Docker apps, and a chat with a coding agent. Sized for a small always-on machine behind Tailscale.
 
-**Status: early MVP.** The hub, agent worker, catalog and deploy path compile and run, and the loopback proxy plus ticket flow is in place. The default agent provider is `echo` (no model); `codex` is opt-in. There is one admin and Tailscale is the perimeter. Native mobile shells, push notifications and NAS/file sharing are not built yet.
+**Status: early MVP.** The hub, agent worker, catalog and deploy path compile and run, and the loopback proxy plus ticket flow is in place. Chat turns stream from a local [ollama](https://ollama.com) model by default; `echo` and `codex` stay opt-in. There is one admin and Tailscale is the perimeter. Native mobile shells, push notifications and NAS/file sharing are not built yet.
 
 ## What it does
 
@@ -42,6 +42,8 @@ go test ./...
 make run                   # hub on 127.0.0.1:8096
 make run-agent             # second shell; the standalone worker upgrades an empty provider to codex
 ```
+
+Local chat needs ollama on `127.0.0.1:11434` with the model (`ollama pull qwen3.5:4b`, or set `YUNTUN_MODEL_*` for another endpoint); without it, `YUNTUN_AGENT_PROVIDER=echo` keeps the rest usable. The standalone worker upgrades an empty provider to `codex`.
 
 `make dev` runs Vite on `:5173` and proxies `/api` and `/app` to the hub.
 

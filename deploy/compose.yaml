@@ -21,7 +21,12 @@ services:
       YUNTUN_ADDR: 127.0.0.1:8096
       YUNTUN_PROXY_BASE: "9450"
       YUNTUN_PUBLIC_BASE: ${YUNTUN_PUBLIC_BASE:-http://127.0.0.1:8096}
-      YUNTUN_AGENT_PROVIDER: ${YUNTUN_AGENT_PROVIDER:-echo}
+      YUNTUN_AGENT_PROVIDER: ${YUNTUN_AGENT_PROVIDER:-openai}
+      # Local ollama on host loopback by default; any OpenAI-compatible /v1
+      # endpoint works. Set YUNTUN_MODEL_API_KEY for providers that need one.
+      YUNTUN_MODEL_BASE_URL: ${YUNTUN_MODEL_BASE_URL:-http://127.0.0.1:11434/v1}
+      YUNTUN_MODEL_NAME: ${YUNTUN_MODEL_NAME:-qwen3.5:4b}
+      YUNTUN_MODEL_API_KEY: ${YUNTUN_MODEL_API_KEY:-}
       YUNTUN_EXECUTOR: ${YUNTUN_EXECUTOR:-auto}
       YUNTUN_DATA_DIR: /srv/yuntun-lite/data
       YUNTUN_APPS_DIR: /srv/yuntun-lite/apps

@@ -310,6 +310,8 @@ func BuildProvider(name string) (Provider, error) {
 		return &Echo{}, nil
 	case "codex":
 		return &Codex{}, nil
+	case "openai", "ollama":
+		return NewOpenAI()
 	default:
 		return nil, fmt.Errorf("unknown agent provider %q", name)
 	}
