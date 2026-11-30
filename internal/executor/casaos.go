@@ -113,7 +113,7 @@ func (c *CasaOS) waitRunning(ctx context.Context, id string) error {
 		} else {
 			last = state
 			switch strings.ToLower(state) {
-			case "running", "created":
+			case "running":
 				return nil
 			case "exited", "dead":
 				return fmt.Errorf("casaos: app %s is %s", id, state)

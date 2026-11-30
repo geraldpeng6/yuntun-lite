@@ -150,7 +150,7 @@ func TestCasaOSInstallTimesOut(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		io.WriteString(w, `{"data":{"status":"starting"}}`)
+		io.WriteString(w, `{"data":{"status":"created"}}`)
 	}))
 	t.Cleanup(srv.Close)
 
