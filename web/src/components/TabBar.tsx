@@ -25,7 +25,7 @@ export function TabBar({ route }: { route: Route }) {
               navigate(hash);
             }}
           >
-            <Icon animated={active ? "bob" : undefined} />
+            <Icon size={28} animated={active ? "bob" : undefined} />
             <span>{label}</span>
           </a>
         );
