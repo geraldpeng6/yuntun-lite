@@ -2219,6 +2219,54 @@ fieldset {
   }
 }
 
+/* ---------- on-screen keyboard ---------- */
+
+.keyboard-open .app,
+.keyboard-open .app-frame-mode {
+  height: var(--vvh);
+  min-height: 0;
+  transform: translateY(var(--vv-top, 0px));
+}
+
+.keyboard-open .app-scroll {
+  padding-bottom: 0;
+}
+
+.keyboard-open .chat-layout {
+  height: calc(var(--vvh) - var(--safe-t));
+}
+
+.keyboard-open .chat-scroll {
+  padding-bottom: 4px;
+}
+
+.keyboard-open .composer {
+  padding-bottom: 2px;
+}
+
+.keyboard-open .composer-hint {
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+.keyboard-open .jump {
+  bottom: 78px;
+}
+
+.keyboard-open .tab-bar {
+  display: none;
+}
+
+.keyboard-open .toast-host,
+.keyboard-open .app-frame-mode .toast-host {
+  bottom: 12px;
+}
+
+.keyboard-open .sheet {
+  height: var(--vvh);
+  max-height: var(--vvh);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

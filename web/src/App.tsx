@@ -12,6 +12,7 @@ import { TabBar } from "./components/TabBar";
 import { ToastHost } from "./components/Toast";
 import { Skeleton } from "./components/Feedback";
 import { formatError } from "./text";
+import { useKeyboardViewport } from "./useKeyboardViewport";
 
 export default function App() {
   const hash = useRouteHash();
@@ -21,6 +22,7 @@ export default function App() {
   const toasts = useToasts();
   const resumedApp = useRef(false);
   const pairedRef = useRef(false);
+  useKeyboardViewport();
 
   const refresh = useCallback(async () => {
     try {
