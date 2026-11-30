@@ -20,6 +20,7 @@ export default function App() {
   const [bootError, setBootError] = useState("");
   const toasts = useToasts();
   const resumedApp = useRef(false);
+  const pairedRef = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -40,9 +41,13 @@ export default function App() {
   }, [refresh]);
 
   useEffect(() => {
+    pairedRef.current = !!status?.paired;
+  }, [status]);
+
+  useEffect(() => {
     const onUnauthorized = () => {
       setStatus((current) => (current ? { ...current, paired: false } : { paired: false, version: "", hostname: "" }));
-      toast("This device is no longer paired.", "error");
+      if (pairedRef.current) toast("This device is no longer paired.", "error");
     };
     window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
     return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
