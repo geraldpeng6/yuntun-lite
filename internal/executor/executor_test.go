@@ -76,7 +76,7 @@ func TestCasaOSInstallAsync(t *testing.T) {
 				io.WriteString(w, `{"data":{"status":"starting"}}`)
 				return
 			}
-			io.WriteString(w, `{"data":{"status":"running"}}`)
+			io.WriteString(w, `{"data":{"status":"running(1)"}}`)
 		default:
 			t.Errorf("method %s", r.Method)
 		}
@@ -84,7 +84,7 @@ func TestCasaOSInstallAsync(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	c := casaosFor(t, srv)
-	if err := c.Install(context.Background(), "yuntun-demo", testCompose); err != nil {
+	if err := c.Install(context.Background(), "demo", testCompose); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -102,7 +102,7 @@ func TestCasaOSInstallRetriesBusy(t *testing.T) {
 	posts := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
-			io.WriteString(w, `{"data":{"status":"running"}}`)
+			io.WriteString(w, `{"data":{"status":"running(1)"}}`)
 			return
 		}
 		mu.Lock()
@@ -119,7 +119,7 @@ func TestCasaOSInstallRetriesBusy(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	c := casaosFor(t, srv)
-	if err := c.Install(context.Background(), "yuntun-demo", testCompose); err != nil {
+	if err := c.Install(context.Background(), "demo", testCompose); err != nil {
 		t.Fatal(err)
 	}
 	if posts != 3 {
@@ -138,7 +138,7 @@ func TestCasaOSInstallStopsOnExited(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	c := casaosFor(t, srv)
-	err := c.Install(context.Background(), "yuntun-demo", testCompose)
+	err := c.Install(context.Background(), "demo", testCompose)
 	if err == nil || !strings.Contains(err.Error(), "exited") {
 		t.Fatalf("err = %v", err)
 	}
@@ -156,7 +156,7 @@ func TestCasaOSInstallTimesOut(t *testing.T) {
 
 	c := casaosFor(t, srv)
 	c.timeout = 60 * time.Millisecond
-	err := c.Install(context.Background(), "yuntun-demo", testCompose)
+	err := c.Install(context.Background(), "demo", testCompose)
 	if err == nil || !strings.Contains(err.Error(), "not running") {
 		t.Fatalf("err = %v", err)
 	}
@@ -176,13 +176,15 @@ func TestCasaOSStatusMap(t *testing.T) {
 
 	c := casaosFor(t, srv)
 	for state, want := range map[string]string{
-		"running": "running",
-		"created": "running",
-		"exited":  "error",
-		"dead":    "error",
-		"stopped": "error",
+		"running":    "running",
+		"running(1)": "running",
+		"created":    "running",
+		"exited":     "error",
+		"exited(0)":  "error",
+		"dead":       "error",
+		"stopped":    "error",
 	} {
-		got, err := c.Status(context.Background(), "yuntun-"+state)
+		got, err := c.Status(context.Background(), state)
 		if err != nil {
 			t.Fatalf("%s: %v", state, err)
 		}
@@ -190,7 +192,7 @@ func TestCasaOSStatusMap(t *testing.T) {
 			t.Fatalf("%s mapped to %q, want %q", state, got, want)
 		}
 	}
-	if _, err := c.Status(context.Background(), "yuntun-missing"); err == nil {
+	if _, err := c.Status(context.Background(), "missing"); err == nil {
 		t.Fatal("404 status did not error")
 	}
 }
@@ -199,7 +201,9 @@ func TestCasaOSRemove(t *testing.T) {
 	var queries []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodDelete {
-			t.Errorf("method %s", r.Method)
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, `{"message":"gone"}`)
+			return
 		}
 		if r.URL.Path != "/v2/app_management/compose/yuntun-demo" {
 			t.Errorf("path %q", r.URL.Path)
@@ -210,14 +214,41 @@ func TestCasaOSRemove(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	c := casaosFor(t, srv)
-	if err := c.Remove(context.Background(), "yuntun-demo", true); err != nil {
+	if err := c.Remove(context.Background(), "demo", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Remove(context.Background(), "yuntun-demo", false); err != nil {
+	if err := c.Remove(context.Background(), "demo", false); err != nil {
 		t.Fatal(err)
 	}
 	if len(queries) != 2 || queries[0] != "true" || queries[1] != "false" {
 		t.Fatalf("queries = %v", queries)
+	}
+}
+
+func TestCasaOSRemoveRetriesWhileInstalling(t *testing.T) {
+	deletes := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete {
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, `{"message":"gone"}`)
+			return
+		}
+		deletes++
+		if deletes == 1 {
+			w.WriteHeader(http.StatusConflict)
+			io.WriteString(w, `{"message":"`+"`demo` is busy: install in progress"+`"}`)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	c := casaosFor(t, srv)
+	if err := c.Remove(context.Background(), "demo", true); err != nil {
+		t.Fatal(err)
+	}
+	if deletes != 2 {
+		t.Fatalf("deletes = %d, want 2", deletes)
 	}
 }
 
@@ -229,7 +260,7 @@ func TestCasaOSRemoveMissingIsOK(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	c := casaosFor(t, srv)
-	if err := c.Remove(context.Background(), "yuntun-demo", true); err != nil {
+	if err := c.Remove(context.Background(), "demo", true); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -241,7 +272,7 @@ func TestCasaOSRejectsNonLoopbackURL(t *testing.T) {
 	if err := os.WriteFile(c.urlFile, []byte("http://example.com:8080\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Status(context.Background(), "yuntun-demo"); err == nil || !strings.Contains(err.Error(), "loopback") {
+	if _, err := c.Status(context.Background(), "demo"); err == nil || !strings.Contains(err.Error(), "loopback") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -254,7 +285,7 @@ func TestCasaOSReportsMessage(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	c := casaosFor(t, srv)
-	err := c.Install(context.Background(), "yuntun-demo", testCompose)
+	err := c.Install(context.Background(), "demo", testCompose)
 	if err == nil || !strings.Contains(err.Error(), "bad compose") {
 		t.Fatalf("err = %v", err)
 	}

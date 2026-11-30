@@ -15,6 +15,9 @@ import (
 	"time"
 )
 
+// errAppNotFound is the appState answer for a compose app CasaOS does not know.
+var errAppNotFound = errors.New("not found")
+
 // CasaOS talks to the ReCasaOS AppManagement API over its loopback socket. The
 // URL and internal secret are runtime files owned by ReCasaOS.
 type CasaOS struct {
@@ -77,20 +80,51 @@ func (c *CasaOS) Install(ctx context.Context, id, compose string) error {
 }
 
 // Remove deletes the compose app. purge also deletes its CasaOS config folder.
+// An install still settling is retried, and the call returns once CasaOS has
+// forgotten the app, so a reinstall can reuse its port.
 func (c *CasaOS) Remove(ctx context.Context, id string, purge bool) error {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+
 	path := composePath(id) + "?delete_config_folder=" + strconv.FormatBool(purge)
-	resp, err := c.do(ctx, http.MethodDelete, path, nil, "")
-	if err != nil {
-		return err
+	last := "no answer"
+	for attempt := 0; ; attempt++ {
+		resp, err := c.do(ctx, http.MethodDelete, path, nil, "")
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode != http.StatusConflict {
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusNotFound {
+				return nil
+			}
+			if resp.StatusCode/100 != 2 {
+				return casaosError(resp)
+			}
+			return c.waitGone(ctx, id)
+		}
+		last = casaosError(resp).Error()
+		resp.Body.Close()
+		if err := sleep(ctx, c.backoff(attempt)); err != nil {
+			return fmt.Errorf("casaos: remove %s: %w: %s", id, err, last)
+		}
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		return nil
+}
+
+// waitGone polls until CasaOS no longer knows the app.
+func (c *CasaOS) waitGone(ctx context.Context, id string) error {
+	ticker := time.NewTicker(c.poll)
+	defer ticker.Stop()
+	for {
+		if _, err := c.appState(ctx, id); errors.Is(err, errAppNotFound) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("casaos: app %s still listed after %s", id, c.timeout)
+		case <-ticker.C:
+		}
 	}
-	if resp.StatusCode/100 != 2 {
-		return casaosError(resp)
-	}
-	return nil
 }
 
 // Status maps the compose app's state onto the hub's running/error states.
@@ -99,7 +133,17 @@ func (c *CasaOS) Status(ctx context.Context, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return mapStatus(state), nil
+	return mapStatus(stateName(state)), nil
+}
+
+// stateName is the state word CasaOS reports. Its status carries a container
+// count and, for a partly broken stack, several comma-separated parts:
+// "running(1)", "exited(0)", "running(1), exited(0)". The first part decides.
+func stateName(state string) string {
+	if i := strings.IndexAny(state, "(,"); i >= 0 {
+		state = state[:i]
+	}
+	return strings.ToLower(strings.TrimSpace(state))
 }
 
 func (c *CasaOS) waitRunning(ctx context.Context, id string) error {
@@ -112,7 +156,7 @@ func (c *CasaOS) waitRunning(ctx context.Context, id string) error {
 			last = err.Error()
 		} else {
 			last = state
-			switch strings.ToLower(state) {
+			switch stateName(state) {
 			case "running":
 				return nil
 			case "exited", "dead":
@@ -134,7 +178,7 @@ func (c *CasaOS) appState(ctx context.Context, id string) (string, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return "", fmt.Errorf("casaos: app %s: not found", id)
+		return "", fmt.Errorf("casaos: app %s: %w", id, errAppNotFound)
 	}
 	if resp.StatusCode/100 != 2 {
 		return "", casaosError(resp)
@@ -214,8 +258,17 @@ func (c *CasaOS) backoff(attempt int) time.Duration {
 	return d
 }
 
+// composePath is AppManagement's address for the app. CasaOS names a compose app
+// after the project, which the hub renders as "yuntun-<id>"; the hub passes the
+// bare app id.
 func composePath(id string) string {
-	return "/v2/app_management/compose/" + url.PathEscape(id)
+	return "/v2/app_management/compose/" + url.PathEscape(projectName(id))
+}
+
+// projectName is the compose project name the hub renders for an app (see
+// catalog.RenderCompose).
+func projectName(id string) string {
+	return "yuntun-" + id
 }
 
 func casaosError(resp *http.Response) error {
