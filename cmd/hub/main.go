@@ -37,6 +37,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	exec, err := executor.Build(cfg, log)
+	if err != nil {
+		return err
+	}
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
 		return err
@@ -103,10 +107,6 @@ func run() error {
 	}
 	mgr.Start()
 	defer mgr.Close()
-	exec, err := executor.Build(cfg, log)
-	if err != nil {
-		return err
-	}
 	log.Info("agent ready", "provider", provider.Name())
 
 	srv := &http.Server{
