@@ -13,7 +13,11 @@ A home AI box you can actually audit: one admin, one host, a PWA launcher for re
 
 ## Screenshots
 
-Placeholder — no curated screenshots are checked in yet. They will cover pairing, the store, a framed app and a chat turn once the UI settles; until then run it locally (below) to see it.
+The PWA shell on a phone: the store, a framed catalog app and a chat turn.
+
+| Store | Framed app | Chat |
+| --- | --- | --- |
+| ![Store listing with search and category filter](docs/screenshots/mobile-store.png) | ![Open WebUI framed under the hub header](docs/screenshots/mobile-app.png) | ![Chat turn answered by the echo provider](docs/screenshots/mobile-chat.png) |
 
 ## Layout
 
